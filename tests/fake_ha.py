@@ -1,0 +1,111 @@
+"""A small Home Assistant: its WebSocket API with a house in it, for the tests."""
+import asyncio
+import json
+import threading
+
+from aiohttp import web
+
+TOKEN = "secret-token"
+
+STATES = [
+    {"entity_id": "light.stue_loft", "state": "on",
+     "attributes": {"friendly_name": "Loftlampe", "brightness": 128, "color_temp_kelvin": 2700,
+                    "supported_color_modes": ["color_temp"], "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 4000}},
+    {"entity_id": "light.sofa", "state": "off",
+     "attributes": {"friendly_name": "Sofa", "supported_color_modes": ["hs", "color_temp"], "hs_color": [30, 80]}},
+    {"entity_id": "light.hidden", "state": "off", "attributes": {"friendly_name": "Not exposed", "supported_color_modes": ["onoff"]}},
+    {"entity_id": "switch.kaffe", "state": "off", "attributes": {"friendly_name": "Kaffemaskine", "device_class": "outlet"}},
+    {"entity_id": "climate.stue", "state": "heat",
+     "attributes": {"friendly_name": "Radiator stue", "current_temperature": 20.5, "temperature": 21,
+                    "min_temp": 7, "max_temp": 28, "target_temp_step": 0.5, "hvac_modes": ["off", "heat", "heat_cool"]}},
+    {"entity_id": "cover.stue", "state": "open", "attributes": {"friendly_name": "Rullegardin", "current_position": 100,
+                                                                "device_class": "blind"}},
+    {"entity_id": "cover.garage", "state": "closed", "attributes": {"friendly_name": "Garageport", "device_class": "garage"}},
+    {"entity_id": "lock.hoveddor", "state": "locked", "attributes": {"friendly_name": "Hoveddørslås"}},
+    {"entity_id": "binary_sensor.hoveddor", "state": "off", "attributes": {"friendly_name": "Hoveddør", "device_class": "door"}},
+    {"entity_id": "binary_sensor.bad_vand", "state": "off", "attributes": {"friendly_name": "Vand", "device_class": "moisture"}},
+    {"entity_id": "sensor.stue_temp", "state": "21.4", "attributes": {"device_class": "temperature", "unit_of_measurement": "°C"}},
+    {"entity_id": "sensor.stue_fugt", "state": "45", "attributes": {"device_class": "humidity", "unit_of_measurement": "%"}},
+    {"entity_id": "sensor.stue_batt", "state": "80", "attributes": {"device_class": "battery", "unit_of_measurement": "%"}},
+    {"entity_id": "event.styrbar", "state": "unknown", "attributes": {"friendly_name": "Fjernbetjening", "device_class": "button",
+                                                                     "event_types": ["press", "long_press"]}},
+    {"entity_id": "scene.godnat", "state": "unknown", "attributes": {"friendly_name": "Godnat"}},
+    {"entity_id": "media_player.tv", "state": "off", "attributes": {"friendly_name": "TV"}},
+]
+AREAS = [{"area_id": "stue", "name": "Stue", "aliases": ["dagligstuen"]},
+         {"area_id": "bad", "name": "Badeværelse", "aliases": []},
+         {"area_id": "entre", "name": "Entré", "aliases": []},
+         {"area_id": "kontor", "name": "Kontor", "aliases": []}]
+DEVICES = [{"id": "d-luft", "name": "Luftmåler", "name_by_user": "Klimamåler", "area_id": "stue"}]
+ENTITIES = [
+    {"entity_id": "light.stue_loft", "area_id": "stue", "aliases": ["lampen over bordet"]},
+    {"entity_id": "light.sofa", "area_id": "stue", "name": "Sofalampe"},
+    {"entity_id": "switch.kaffe", "area_id": None, "device_id": None},
+    {"entity_id": "climate.stue", "area_id": "stue"},
+    {"entity_id": "cover.stue", "area_id": "stue"},
+    {"entity_id": "binary_sensor.hoveddor", "area_id": "entre"},
+    {"entity_id": "binary_sensor.bad_vand", "area_id": "bad"},
+    {"entity_id": "sensor.stue_temp", "device_id": "d-luft"},
+    {"entity_id": "sensor.stue_fugt", "device_id": "d-luft"},
+    {"entity_id": "sensor.stue_batt", "device_id": "d-luft"},
+    {"entity_id": "event.styrbar", "area_id": "stue"},
+    {"entity_id": "scene.godnat"},
+]
+EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
+    "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
+    "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
+    "event.styrbar", "scene.godnat", "media_player.tv"]} | {"light.hidden": {"conversation": False}}}
+
+
+class FakeHA:
+    def __init__(self):
+        self.calls = []
+        self.sockets = []
+        self.loop = asyncio.new_event_loop()
+        self.started = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+        self.started.wait(5)
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        app = web.Application()
+        app.router.add_get("/api/websocket", self.ws)
+        self.runner = web.AppRunner(app)
+        self.loop.run_until_complete(self.runner.setup())
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        self.loop.run_until_complete(site.start())
+        self.port = site._server.sockets[0].getsockname()[1]
+        self.started.set()
+        self.loop.run_forever()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    async def ws(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "auth_required"})
+        auth = await ws.receive_json()
+        if auth.get("access_token") != TOKEN:
+            await ws.send_json({"type": "auth_invalid"})
+            return ws
+        await ws.send_json({"type": "auth_ok"})
+        self.sockets.append(ws)
+        async for raw in ws:
+            msg = json.loads(raw.data)
+            t, i = msg["type"], msg["id"]
+            result = {"get_states": STATES, "config/area_registry/list": AREAS,
+                      "config/entity_registry/list": ENTITIES, "config/device_registry/list": DEVICES,
+                      "homeassistant/expose_entity/list": EXPOSED}.get(t)
+            if t == "call_service":
+                self.calls.append(msg)
+            await ws.send_json({"id": i, "type": "result", "success": True, "result": result})
+        return ws
+
+    def push(self, entity_id, new_state, old_state):
+        async def send():
+            for ws in [w for w in self.sockets if not w.closed]:
+                await ws.send_json({"id": 1, "type": "event", "event": {"event_type": "state_changed", "data": {
+                    "entity_id": entity_id, "new_state": new_state, "old_state": old_state}}})
+        asyncio.run_coroutine_threadsafe(send(), self.loop).result(5)

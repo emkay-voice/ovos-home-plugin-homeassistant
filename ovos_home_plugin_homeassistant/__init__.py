@@ -1,0 +1,509 @@
+"""ovos-home-plugin-homeassistant: Home Assistant as one brand of the home.
+
+Home Assistant becomes part of the one home (ovos-PHAL-plugin-home) with
+exactly what it already exposes to voice assistants (Settings → Voice
+assistants → Expose), its areas as rooms and its aliases as other names. One
+list, kept in Home Assistant.
+
+**One login.** The brand uses the connection the device already has to Home
+Assistant – nothing new to set up. It looks, in this order, in:
+
+1. its own settings (``url`` and ``token``) – only if you want another one;
+2. a ``credentials_file``: a JSON file with ``url`` and ``token``, such as
+   Emkay Home's ``ha.json``;
+3. ovos-phal-plugin-ha-link's settings in mycroft.conf.
+
+It talks to Home Assistant's WebSocket API, the same way Home Assistant's own
+apps do, and follows its state changes as they happen. Locks, alarm panels and
+garage doors are never part of the home, even when exposed.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+from ovos_phal_plugin_home import BrandError, BrandHome, Device, HomeBrand, Result, Room, Scene
+from ovos_utils.log import LOG
+
+#: device classes of covers that open the house – never controlled by voice here
+UNSAFE_COVERS = {"garage", "gate", "door"}
+#: domains that are never part of the home
+NEVER = {"lock", "alarm_control_panel"}
+
+#: binary_sensor device class -> (capability, state field, events (on, off))
+BINARY = {
+    "door": ("contact", "open", ("contact.opened", "contact.closed")),
+    "window": ("contact", "open", ("contact.opened", "contact.closed")),
+    "opening": ("contact", "open", ("contact.opened", "contact.closed")),
+    "motion": ("motion", "motion", ("motion.detected", "motion.cleared")),
+    "occupancy": ("motion", "motion", ("motion.detected", "motion.cleared")),
+    "presence": ("motion", "motion", ("motion.detected", "motion.cleared")),
+    "moisture": ("leak", "leak", ("leak.detected", "leak.cleared")),
+    "smoke": ("smoke", "smoke", ("smoke.detected", "smoke.cleared")),
+}
+#: sensor device class -> capability (= state field)
+SENSORS = {
+    "temperature": "temperature", "humidity": "humidity", "pm25": "pm25",
+    "carbon_dioxide": "co2", "illuminance": "illuminance", "battery": "battery",
+    "power": "power", "energy": "energy",
+}
+#: Home Assistant's hvac modes -> the contract's heating
+HVAC = {"heat": "heat", "off": "off", "auto": "auto", "heat_cool": "auto"}
+#: event types of a button -> the contract's action
+BUTTON = {"initial_press": "press", "press": "press", "single": "press", "short_release": "press",
+          "double": "double", "double_press": "double", "long": "long", "long_press": "long",
+          "long_release": "release", "release": "release"}
+COLOR_MODES = {"hs", "xy", "rgb", "rgbw", "rgbww"}
+
+
+def _num(v) -> Optional[float]:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f
+
+
+def sensor_value(field: str, state: str, attrs: dict) -> Optional[float]:
+    """A sensor's state in the contract's units."""
+    v = _num(state)
+    if v is None:
+        return None
+    unit = (attrs.get("unit_of_measurement") or "").strip()
+    if field == "temperature" and unit in ("°F", "F"):
+        v = (v - 32) * 5 / 9
+    elif field == "power" and unit == "kW":
+        v *= 1000
+    elif field == "energy" and unit == "Wh":
+        v /= 1000
+    elif field == "energy" and unit == "MWh":
+        v *= 1000
+    return round(v, 2)
+
+
+def credentials(config: dict) -> tuple[str, str]:
+    """(url, token): the brand's own, a credentials file, or ha-link's."""
+    url, token = config.get("url"), config.get("token")
+    if url and token:
+        return url.rstrip("/"), token
+    path = config.get("credentials_file")
+    if path:
+        try:
+            data = json.loads(Path(path).expanduser().read_text())
+            if data.get("url") and data.get("token"):
+                return data["url"].rstrip("/"), data["token"]
+        except (OSError, ValueError) as e:
+            LOG.warning(f"homeassistant brand: can't read {path}: {e}")
+    try:
+        from ovos_config import Configuration
+        link = Configuration().get("PHAL", {}).get("ovos-phal-plugin-ha-link", {})
+        if link.get("url") and link.get("token"):
+            return link["url"].rstrip("/"), link["token"]
+    except Exception:  # noqa: BLE001 - no ovos-config, or no link
+        pass
+    return "", ""
+
+
+class HomeAssistantBrand(HomeBrand):
+    name = "homeassistant"
+    display_name = "Home Assistant"
+
+    def __init__(self, config: Optional[dict] = None, storage=None):
+        super().__init__(config, storage)
+        self.url, self.token = credentials(self.config)
+        self._session = None
+        self._ws = None
+        self._id = 0
+        self._waiting: dict[int, asyncio.Future] = {}
+        self._reader: Optional[asyncio.Task] = None
+        self.entities: dict[str, dict] = {}      # entity_id -> what we know
+        self.home = BrandHome()
+        self.by_entity: dict[str, str] = {}      # entity_id -> device id
+
+    # ---- the connection -----------------------------------------------------
+
+    @property
+    def paired(self) -> bool:
+        return bool(self.url and self.token)
+
+    @property
+    def hosts(self) -> list[str]:
+        from urllib.parse import urlparse
+        return [urlparse(self.url).hostname] if self.url else []
+
+    async def start(self) -> None:
+        if not self.paired:
+            return
+        await self._connect()
+
+    async def _connect(self) -> None:
+        import aiohttp
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
+        ws_url = self.url.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/api/websocket"
+        self._ws = await self._session.ws_connect(ws_url, heartbeat=30)
+        hello = await self._ws.receive_json()
+        if hello.get("type") != "auth_required":
+            raise BrandError("brand_error", f"unexpected first message {hello.get('type')}")
+        await self._ws.send_json({"type": "auth", "access_token": self.token})
+        auth = await self._ws.receive_json()
+        if auth.get("type") != "auth_ok":
+            raise BrandError("refused", "Home Assistant refused the token")
+        self._reader = asyncio.get_running_loop().create_task(self._read())
+        await self._call({"type": "subscribe_events", "event_type": "state_changed"})
+
+    async def stop(self) -> None:
+        if self._reader:
+            self._reader.cancel()
+        if self._ws is not None:
+            await self._ws.close()
+        if self._session is not None:
+            await self._session.close()
+        self._ws = self._session = None
+
+    async def _call(self, msg: dict) -> Any:
+        self._id += 1
+        msg = {**msg, "id": self._id}
+        fut = asyncio.get_running_loop().create_future()
+        self._waiting[self._id] = fut
+        await self._ws.send_json(msg)
+        reply = await asyncio.wait_for(fut, 15)
+        if not reply.get("success", True):
+            err = reply.get("error") or {}
+            raise BrandError("brand_error", err.get("message") or str(err))
+        return reply.get("result")
+
+    async def _read(self) -> None:
+        import aiohttp
+        try:
+            async for raw in self._ws:
+                if raw.type != aiohttp.WSMsgType.TEXT:
+                    continue
+                msgs = json.loads(raw.data)
+                for msg in msgs if isinstance(msgs, list) else [msgs]:
+                    if msg.get("type") == "event":
+                        self._on_ha_event(msg.get("event", {}))
+                    elif msg.get("id") in self._waiting:
+                        fut = self._waiting.pop(msg["id"])
+                        if not fut.done():
+                            fut.set_result(msg)
+        except asyncio.CancelledError:
+            return
+        except Exception as e:  # noqa: BLE001
+            LOG.error(f"homeassistant brand: connection lost: {e}")
+        # gone: every device unavailable until it comes back
+        for dev in self.home.devices:
+            self.update(dev.id, available=False)
+        asyncio.get_running_loop().create_task(self._reconnect())
+
+    async def _reconnect(self) -> None:
+        delay = 5
+        while True:
+            await asyncio.sleep(delay)
+            try:
+                await self._connect()
+                self.home_changed()
+                return
+            except Exception as e:  # noqa: BLE001
+                LOG.info(f"homeassistant brand: still can't reach Home Assistant: {e}")
+                delay = min(delay * 2, 300)
+
+    # ---- the home -----------------------------------------------------------
+
+    async def get_home(self) -> BrandHome:
+        if self._ws is None:
+            raise BrandError("unavailable", "not connected to Home Assistant")
+        states = await self._call({"type": "get_states"})
+        areas = await self._call({"type": "config/area_registry/list"})
+        entities = await self._call({"type": "config/entity_registry/list"})
+        devices = await self._call({"type": "config/device_registry/list"})
+        exposed = await self._call({"type": "homeassistant/expose_entity/list"})
+        self.home = build_home(states, areas, entities, devices, exposed)
+        self.entities = {s["entity_id"]: s for s in states}
+        self.by_entity = {}
+        for dev in self.home.devices:
+            for eid in dev.state.pop("_entities", []):
+                self.by_entity[eid] = dev.id
+        return self.home
+
+    def _device(self, device_id: str) -> Optional[Device]:
+        return next((d for d in self.home.devices if d.id == device_id), None)
+
+    def _on_ha_event(self, event: dict) -> None:
+        if event.get("event_type") != "state_changed":
+            return
+        data = event.get("data", {})
+        eid, new, old = data.get("entity_id"), data.get("new_state"), data.get("old_state")
+        did = self.by_entity.get(eid or "")
+        if not did or not new:
+            return
+        self.entities[eid] = new
+        dev = self._device(did)
+        if dev is None:
+            return
+        if new.get("state") == "unavailable":
+            if dev.available:
+                dev.available = False
+                self.update(did, available=False)
+                self.event("device.unavailable", did)
+            return
+        was = dev.available
+        changed = entity_state(eid, new)
+        for k, v in changed.items():
+            dev.state[k] = v
+        self.update(did, changed or None, available=True if not was else None)
+        if not was:
+            dev.available = True
+            self.event("device.available", did)
+        for etype, edata in entity_events(eid, new, old):
+            self.event(etype, did, edata)
+
+    async def set(self, changes, transition_ms=None):
+        results = []
+        for did, values in changes.items():
+            dev = self._device(did)
+            if dev is None:
+                results.append(Result(did, False, "unknown_device"))
+                continue
+            try:
+                attrs = self.entities.get(did, {}).get("attributes", {})
+                for call in service_calls(dev, values, transition_ms, attrs):
+                    await self._call({"type": "call_service", **call})
+                results.append(Result(did))
+            except BrandError as e:
+                results.append(Result(did, False, e.code))
+            except Exception as e:  # noqa: BLE001
+                LOG.error(f"homeassistant brand: {did}: {e}")
+                results.append(Result(did, False, "brand_error"))
+        return results
+
+    async def activate_scene(self, scene_id: str) -> Result:
+        try:
+            await self._call({"type": "call_service", "domain": "scene", "service": "turn_on",
+                              "target": {"entity_id": scene_id}})
+            return Result(scene_id)
+        except Exception:  # noqa: BLE001
+            return Result(scene_id, False, "brand_error")
+
+
+# ---- Home Assistant's data -> the contract (pure, tested on their own) ------
+
+def _exposed(exposed: dict) -> set[str]:
+    """The entities exposed to voice assistants (Assist: "conversation")."""
+    table = (exposed or {}).get("exposed_entities", exposed or {})
+    return {eid for eid, by in table.items() if isinstance(by, dict) and by.get("conversation")}
+
+
+def entity_state(eid: str, s: dict) -> dict:
+    """The contract's state fields for one Home Assistant entity."""
+    domain = eid.split(".", 1)[0]
+    st, a = s.get("state"), s.get("attributes", {})
+    out: dict[str, Any] = {}
+    if domain in ("light", "switch", "input_boolean", "fan"):
+        out["on"] = st == "on"
+    if domain == "light":
+        if a.get("brightness") is not None:
+            out["brightness"] = max(1, round(a["brightness"] / 255 * 100))
+        if a.get("color_temp_kelvin"):
+            out["color_temp"] = int(a["color_temp_kelvin"])
+        if a.get("hs_color"):
+            h, s_ = a["hs_color"]
+            out["color"] = {"h": round(h), "s": round(s_)}
+    elif domain == "cover":
+        pos = a.get("current_position")
+        out["position"] = int(pos) if pos is not None else (100 if st == "open" else 0)
+    elif domain == "climate":
+        if _num(a.get("current_temperature")) is not None:
+            out["temperature"] = round(float(a["current_temperature"]), 1)
+        if _num(a.get("temperature")) is not None:
+            out["target_temperature"] = round(float(a["temperature"]), 1)
+        if st in HVAC:
+            out["heating"] = HVAC[st]
+    elif domain == "binary_sensor":
+        info = BINARY.get(a.get("device_class", ""))
+        if info and st in ("on", "off"):
+            out[info[1]] = st == "on"
+    elif domain == "sensor":
+        field = SENSORS.get(a.get("device_class", ""))
+        if field:
+            v = sensor_value(field, st, a)
+            if v is not None:
+                out[field] = v
+    return out
+
+
+def entity_events(eid: str, new: dict, old: Optional[dict]) -> list[tuple[str, dict]]:
+    domain = eid.split(".", 1)[0]
+    st, before = new.get("state"), (old or {}).get("state")
+    if domain == "binary_sensor" and st != before and st in ("on", "off") and before in ("on", "off"):
+        info = BINARY.get(new.get("attributes", {}).get("device_class", ""))
+        if info:
+            return [(info[2][0] if st == "on" else info[2][1], {})]
+    if domain == "event" and st != before and st not in ("unavailable", "unknown"):
+        a = new.get("attributes", {})
+        if a.get("device_class") in ("button", "doorbell", None):
+            action = BUTTON.get(str(a.get("event_type", "")), "press")
+            return [("button.pressed", {"button": eid, "action": action})]
+    if domain == "sensor" and new.get("attributes", {}).get("device_class") == "battery":
+        v, was = _num(st), _num(before)
+        if v is not None and v <= 10 and (was is None or was > 10):
+            return [("battery.low", {"battery": v})]
+    return []
+
+
+def entity_capabilities(eid: str, s: dict) -> Optional[tuple[str, dict]]:
+    """(kind, capabilities) for an entity that is a device of its own, or None."""
+    domain = eid.split(".", 1)[0]
+    a = s.get("attributes", {})
+    if domain == "light":
+        caps: dict[str, dict] = {"on_off": {}}
+        modes = set(a.get("supported_color_modes") or [])
+        if modes - {"onoff"}:
+            caps["brightness"] = {}
+        if "color_temp" in modes:
+            caps["color_temp"] = {"min": int(a.get("min_color_temp_kelvin") or 2000),
+                                  "max": int(a.get("max_color_temp_kelvin") or 6500)}
+        if modes & COLOR_MODES:
+            caps["color"] = {}
+        return "light", caps
+    if domain in ("switch", "input_boolean"):
+        return ("outlet" if a.get("device_class") == "outlet" else "switch"), {"on_off": {}}
+    if domain == "fan":
+        return "fan", {"on_off": {}}
+    if domain == "cover":
+        if a.get("device_class") in UNSAFE_COVERS:
+            return None
+        return "blind", {"position": {}}
+    if domain == "climate":
+        caps = {"temperature": {},
+                "target_temperature": {"min": _num(a.get("min_temp")) or 5, "max": _num(a.get("max_temp")) or 30,
+                                       "step": _num(a.get("target_temp_step")) or 0.5}}
+        modes = [HVAC[m] for m in a.get("hvac_modes", []) if m in HVAC]
+        if modes:
+            caps["heating"] = {"modes": list(dict.fromkeys(modes))}
+        return "climate", caps
+    if domain == "event" and a.get("device_class") in ("button", "doorbell", None):
+        return "button", {"button": {}}
+    return None
+
+
+def sensor_capability(eid: str, s: dict) -> Optional[str]:
+    domain = eid.split(".", 1)[0]
+    dc = s.get("attributes", {}).get("device_class", "")
+    if domain == "binary_sensor" and dc in BINARY:
+        return BINARY[dc][0]
+    if domain == "sensor" and dc in SENSORS:
+        return SENSORS[dc]
+    return None
+
+
+def build_home(states, areas, entities, devices, exposed) -> BrandHome:
+    """The home Home Assistant exposes to voice assistants, as the contract wants it."""
+    shown = _exposed(exposed)
+    reg = {e["entity_id"]: e for e in entities or []}
+    devs = {d["id"]: d for d in devices or []}
+    rooms = [Room(a["area_id"], a["name"], [x for x in a.get("aliases") or [] if x])
+             for a in areas or []]
+
+    def area_of(eid):
+        e = reg.get(eid, {})
+        return e.get("area_id") or devs.get(e.get("device_id") or "", {}).get("area_id")
+
+    def name_of(eid, s):
+        e = reg.get(eid, {})
+        return e.get("name") or s.get("attributes", {}).get("friendly_name") or eid
+
+    out: list[Device] = []
+    scenes: list[Scene] = []
+    grouped: dict[str, Device] = {}
+    for s in states or []:
+        eid = s["entity_id"]
+        domain = eid.split(".", 1)[0]
+        if eid not in shown or domain in NEVER:
+            continue
+        e = reg.get(eid, {})
+        if e.get("disabled_by") or e.get("hidden_by"):
+            continue
+        aliases = [x for x in e.get("aliases") or [] if x]
+        if domain == "scene":
+            scenes.append(Scene(eid, name_of(eid, s), area_of(eid)))
+            continue
+        made = entity_capabilities(eid, s)
+        if made:
+            kind, caps = made
+            state = entity_state(eid, s)
+            state["_entities"] = [eid]
+            out.append(Device(eid, name_of(eid, s), kind, caps, state, area_of(eid),
+                              s.get("state") != "unavailable", aliases))
+            continue
+        cap = sensor_capability(eid, s)
+        if not cap:
+            continue
+        # sensors of one Home Assistant device become one device with several readings
+        dev_id = e.get("device_id")
+        key = f"device:{dev_id}" if dev_id else eid
+        if key not in grouped:
+            d = devs.get(dev_id or "", {})
+            name = (d.get("name_by_user") or d.get("name")) if dev_id else name_of(eid, s)
+            grouped[key] = Device(key, name or name_of(eid, s), "sensor", {}, {"_entities": []},
+                                  area_of(eid), True, [])
+        g = grouped[key]
+        g.capabilities[cap] = {}
+        g.state.update(entity_state(eid, s))
+        g.state["_entities"].append(eid)
+        g.aliases += aliases
+        if s.get("state") == "unavailable":
+            g.available = False
+    out += list(grouped.values())
+    used = {d.room for d in out} | {s.room for s in scenes}
+    return BrandHome([r for r in rooms if r.id in used], out, scenes)
+
+
+def service_calls(dev: Device, values: dict, transition_ms: Optional[int],
+                  attrs: Optional[dict] = None) -> list[dict]:
+    """Home Assistant service calls for the contract's values on one device."""
+    entities = [e for e in dev.state.get("_entities", [])] or [dev.id]
+    eid = dev.id if "." in dev.id else entities[0]
+    domain = eid.split(".", 1)[0]
+    target = {"entity_id": eid}
+    calls = []
+    if domain == "light":
+        if values.get("on") is False:
+            data = {}
+            if transition_ms:
+                data["transition"] = round(transition_ms / 1000, 2)
+            return [{"domain": "light", "service": "turn_off", "target": target, "service_data": data}]
+        data: dict[str, Any] = {}
+        if "brightness" in values:
+            data["brightness_pct"] = values["brightness"]
+        if "color_temp" in values:
+            data["color_temp_kelvin"] = values["color_temp"]
+        if "color" in values:
+            data["hs_color"] = [values["color"]["h"], values["color"]["s"]]
+        if transition_ms:
+            data["transition"] = round(transition_ms / 1000, 2)
+        return [{"domain": "light", "service": "turn_on", "target": target, "service_data": data}]
+    if domain in ("switch", "input_boolean", "fan") and "on" in values:
+        return [{"domain": domain, "service": "turn_on" if values["on"] else "turn_off", "target": target}]
+    if domain == "cover" and "position" in values:
+        p = values["position"]
+        if p in (0, 100):
+            return [{"domain": "cover", "service": "open_cover" if p else "close_cover", "target": target}]
+        return [{"domain": "cover", "service": "set_cover_position", "target": target,
+                 "service_data": {"position": p}}]
+    if domain == "climate":
+        if "heating" in values:
+            mode = values["heating"]
+            modes = (attrs or {}).get("hvac_modes") or []
+            if mode == "auto" and modes and "auto" not in modes and "heat_cool" in modes:
+                mode = "heat_cool"
+            calls.append({"domain": "climate", "service": "set_hvac_mode", "target": target,
+                          "service_data": {"hvac_mode": mode}})
+        if "target_temperature" in values:
+            calls.append({"domain": "climate", "service": "set_temperature", "target": target,
+                          "service_data": {"temperature": values["target_temperature"]}})
+        if calls:
+            return calls
+    raise BrandError("not_supported", f"{eid}: {sorted(values)}")

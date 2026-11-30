@@ -1,0 +1,64 @@
+# ovos-home-plugin-homeassistant
+
+[Home Assistant](https://www.home-assistant.io) as one brand of the one home for OpenVoiceOS, [ovos-PHAL-plugin-home](https://github.com/emkay-voice/ovos-PHAL-plugin-home).
+
+Made for [Emkay](https://emkay.ai), and works on any OVOS with the home plugin.
+
+## What comes along
+
+Exactly what **your Home Assistant already exposes to voice assistants** (Settings → Voice assistants → Expose), with its **areas as rooms** and its **aliases** as other names. One list, kept in Home Assistant – nothing to choose twice.
+
+| Home Assistant | The home |
+|---|---|
+| `light` | a light: on/off, brightness, warmth and colour as the light can |
+| `switch`, `input_boolean` | an outlet or a switch |
+| `fan` | a fan, on/off |
+| `cover` (blinds, shades, curtains) | a blind, by position |
+| `climate` | heat: the temperature, what it is set to, heat/off/auto |
+| `binary_sensor` (door, window, motion, moisture, smoke) | readings, and events: a door opened, water found |
+| `sensor` (temperature, humidity, PM2.5, CO₂, light, battery, power, energy) | readings – one device per Home Assistant device |
+| `event` (buttons, doorbells) | a button: pressed, double, long |
+| `scene` | a scene |
+
+**Never part of the home, even when exposed:** locks, alarm panels and garage doors and gates. Opening the house by voice is Home Assistant's to set up, with its own safeguards.
+
+## One login
+
+Nothing new to set up. The brand uses the connection the device already has:
+
+1. in **Emkay** and **Emkay Home**: the Home Assistant connection made under "Where should Emkay think?";
+2. on any OVOS: [ovos-phal-plugin-ha-link](https://github.com/emkay-voice/ovos-phal-plugin-ha-link)'s address and token in `mycroft.conf`.
+
+Only if you want another Home Assistant than the link's, give the brand its own:
+
+```json
+"PHAL": {
+  "ovos-PHAL-plugin-home": {
+    "brands": {
+      "homeassistant": {
+        "url": "http://homeassistant.local:8123",
+        "token": "<a long-lived access token>",
+        "credentials_file": "/data/ha.json"
+      }
+    }
+  }
+}
+```
+
+`credentials_file` is a JSON file with `url` and `token` (Emkay Home's `ha.json` is one).
+
+## How it talks
+
+Home Assistant's WebSocket API, the way Home Assistant's own apps do: the home is read once, then every change arrives as it happens. If Home Assistant restarts, the devices are unavailable for a moment and the brand connects again by itself.
+
+## Together with Assist
+
+With [ovos-assist-pipeline-plugin](https://github.com/emkay-voice/ovos-assist-pipeline-plugin) too, nothing is said twice: the home and its skill take what the home knows, and what it doesn't ("turn on the TV") still goes to Home Assistant's Assist.
+
+## Tested
+
+Against a small fake Home Assistant in the tests (its WebSocket API with a house in it). Real-world reports are very welcome in the issues.
+
+## License
+
+Apache-2.0

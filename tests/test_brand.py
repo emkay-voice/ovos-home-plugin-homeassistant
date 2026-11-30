@@ -1,0 +1,192 @@
+"""Home Assistant as a brand: against a small fake Home Assistant, through the real manager."""
+import json
+import threading
+import time
+
+import pytest
+from ovos_bus_client.message import Message
+
+from fake_ha import TOKEN, FakeHA
+from ovos_home_plugin_homeassistant import (HomeAssistantBrand, build_home, credentials, entity_state,
+                                            service_calls)
+from ovos_phal_plugin_home import HomePlugin
+import fake_ha
+
+
+class FakeBus:
+    def __init__(self):
+        self.handlers, self.emitted, self.lock = {}, [], threading.Lock()
+
+    def on(self, t, h):
+        self.handlers.setdefault(t, []).append(h)
+
+    def once(self, t, h):
+        self.on(t, h)
+
+    def remove(self, t, h):
+        pass
+
+    def emit(self, m):
+        json.dumps(m.data)
+        with self.lock:
+            self.emitted.append(m)
+        for h in list(self.handlers.get(m.msg_type, [])):
+            h(m)
+
+    def last(self, t):
+        with self.lock:
+            return next((m for m in reversed(self.emitted) if m.msg_type == t), None)
+
+    def all(self, t):
+        with self.lock:
+            return [m for m in self.emitted if m.msg_type == t]
+
+
+def ask(bus, t, data=None):
+    bus.emit(Message(t, data or {}))
+    return bus.last(t + ".response").data
+
+
+def wait(cond, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture(scope="module")
+def ha():
+    return FakeHA()
+
+
+@pytest.fixture
+def home(ha, tmp_path):
+    bus = FakeBus()
+    brand = HomeAssistantBrand({"url": ha.url, "token": TOKEN})
+    p = HomePlugin(bus=bus, config={"data_dir": str(tmp_path)}, brands={"homeassistant": brand})
+    assert wait(lambda: p.status.get("homeassistant") == "ok"), p.status
+    yield bus, brand, ha
+    p.shutdown()
+
+
+# ---- the mapping, without a connection ------------------------------------------
+
+def test_only_what_is_exposed_and_safe():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    ids = {d.id for d in h.devices}
+    assert "light.hidden" not in ids, "not exposed to voice assistants"
+    assert "lock.hoveddor" not in ids and "cover.garage" not in ids, "never the locks and the garage"
+    assert "media_player.tv" not in ids, "not a kind of the contract"
+    assert {r.id for r in h.rooms} == {"stue", "bad", "entre"}, "only rooms with something in them"
+    assert [s.id for s in h.scenes] == ["scene.godnat"]
+
+
+def test_names_aliases_and_rooms_come_from_home_assistant():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    d = {x.id: x for x in h.devices}
+    assert d["light.stue_loft"].aliases == ["lampen over bordet"] and d["light.stue_loft"].room == "stue"
+    assert d["light.sofa"].name == "Sofalampe", "the entity registry's name wins"
+    stue = next(r for r in h.rooms if r.id == "stue")
+    assert stue.aliases == ["dagligstuen"]
+    air = d["device:d-luft"]
+    assert (air.name, air.room, air.kind) == ("Klimamåler", "stue", "sensor")
+    assert set(air.capabilities) == {"temperature", "humidity", "battery"}
+    assert (air.state["temperature"], air.state["humidity"]) == (21.4, 45.0)
+
+
+def test_states_in_the_contracts_units():
+    assert entity_state("light.x", {"state": "on", "attributes": {"brightness": 255}}) == {"on": True, "brightness": 100}
+    assert entity_state("sensor.t", {"state": "70", "attributes": {"device_class": "temperature",
+                                                                    "unit_of_measurement": "°F"}}) == {"temperature": 21.11}
+    assert entity_state("sensor.p", {"state": "1.2", "attributes": {"device_class": "power",
+                                                                     "unit_of_measurement": "kW"}}) == {"power": 1200.0}
+    assert entity_state("climate.x", {"state": "heat_cool", "attributes": {"temperature": 20}})["heating"] == "auto"
+
+
+def test_service_calls():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    d = {x.id: x for x in h.devices}
+    assert service_calls(d["light.sofa"], {"on": True, "brightness": 40, "color": {"h": 230, "s": 100}}, 400) == [
+        {"domain": "light", "service": "turn_on", "target": {"entity_id": "light.sofa"},
+         "service_data": {"brightness_pct": 40, "hs_color": [230, 100], "transition": 0.4}}]
+    assert service_calls(d["cover.stue"], {"position": 0}, None)[0]["service"] == "close_cover"
+    assert service_calls(d["cover.stue"], {"position": 40}, None)[0]["service_data"] == {"position": 40}
+    calls = service_calls(d["climate.stue"], {"heating": "auto", "target_temperature": 22},
+                          None, {"hvac_modes": ["off", "heat", "heat_cool"]})
+    assert [c["service_data"] for c in calls] == [{"hvac_mode": "heat_cool"}, {"temperature": 22}]
+
+
+def test_one_login(tmp_path, monkeypatch):
+    f = tmp_path / "ha.json"
+    f.write_text(json.dumps({"url": "http://ha.local:8123/", "token": "t", "device_id": "x"}))
+    assert credentials({"credentials_file": str(f)}) == ("http://ha.local:8123", "t")
+    assert credentials({"url": "http://a", "token": "b", "credentials_file": str(f)}) == ("http://a", "b")
+    import ovos_config
+    monkeypatch.setattr(ovos_config, "Configuration",
+                        lambda: {"PHAL": {"ovos-phal-plugin-ha-link": {"url": "http://link:8123", "token": "L"}}})
+    assert credentials({}) == ("http://link:8123", "L")
+
+
+def test_no_login_is_not_paired(tmp_path, monkeypatch):
+    import ovos_config
+    monkeypatch.setattr(ovos_config, "Configuration", lambda: {})
+    b = HomeAssistantBrand({})
+    assert not b.paired
+
+
+# ---- live, through the manager -------------------------------------------------
+
+def test_the_home_from_home_assistant(home):
+    bus, brand, ha = home
+    got = ask(bus, "ovos.home.get")
+    names = {d["name"] for d in got["devices"]}
+    assert {"Loftlampe", "Sofalampe", "Kaffemaskine", "Radiator stue", "Rullegardin", "Hoveddør", "Klimamåler"} <= names
+    assert ask(bus, "ovos.home.find", {"text": "lampen over bordet"})["match"] == "homeassistant:light.stue_loft"
+    assert ask(bus, "ovos.home.find", {"text": "dagligstuen", "kind": "light"})["match"] == "home:stue"
+
+
+def test_set_calls_home_assistant(home):
+    bus, brand, ha = home
+    ha.calls.clear()
+    r = ask(bus, "ovos.home.set", {"target": {"rooms": ["home:stue"], "kind": "light"}, "set": {"on": False}})
+    assert r["ok"] and len(r["results"]) == 2
+    assert sorted(c["target"]["entity_id"] for c in ha.calls) == ["light.sofa", "light.stue_loft"]
+    assert all(c["service"] == "turn_off" for c in ha.calls)
+    ha.calls.clear()
+    ask(bus, "ovos.home.set", {"target": {"devices": ["homeassistant:climate.stue"]}, "change": {"target_temperature": 1}})
+    assert ha.calls[0]["service_data"] == {"temperature": 22.0}
+
+
+def test_changes_and_events_from_home_assistant(home):
+    bus, brand, ha = home
+    ha.push("binary_sensor.bad_vand",
+            {"entity_id": "binary_sensor.bad_vand", "state": "on", "attributes": {"device_class": "moisture"}},
+            {"entity_id": "binary_sensor.bad_vand", "state": "off", "attributes": {"device_class": "moisture"}})
+    assert wait(lambda: bus.last("ovos.home.event") is not None)
+    ev = bus.last("ovos.home.event").data
+    assert (ev["type"], ev["severity"], ev["announce"], ev["room"]) == ("leak.detected", "alarm", True, "home:badeværelse")
+    ha.push("light.sofa", {"entity_id": "light.sofa", "state": "on", "attributes": {"brightness": 51}}, None)
+    assert wait(lambda: ask(bus, "ovos.home.device.get", {"id": "homeassistant:light.sofa"})["device"]["state"].get("on"))
+    assert ask(bus, "ovos.home.device.get", {"id": "homeassistant:light.sofa"})["device"]["state"]["brightness"] == 20
+    ha.push("event.styrbar", {"entity_id": "event.styrbar", "state": "2026-11-30T22:00:00",
+                              "attributes": {"device_class": "button", "event_type": "long_press"}},
+            {"entity_id": "event.styrbar", "state": "unknown", "attributes": {}})
+    assert wait(lambda: bus.last("ovos.home.event").data["type"] == "button.pressed")
+    assert bus.last("ovos.home.event").data["data"]["action"] == "long"
+
+
+def test_a_scene(home):
+    bus, brand, ha = home
+    ha.calls.clear()
+    assert ask(bus, "ovos.home.scene.activate", {"id": "homeassistant:scene.godnat"})["ok"]
+    assert ha.calls[0]["domain"] == "scene" and ha.calls[0]["target"] == {"entity_id": "scene.godnat"}
+
+
+def test_a_wrong_token(ha, tmp_path):
+    bus = FakeBus()
+    brand = HomeAssistantBrand({"url": ha.url, "token": "nope"})
+    p = HomePlugin(bus=bus, config={"data_dir": str(tmp_path)}, brands={"homeassistant": brand})
+    assert wait(lambda: p.status.get("homeassistant") == "error")
+    p.shutdown()
