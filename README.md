@@ -61,4 +61,4 @@ Against a small fake Home Assistant in the tests (its WebSocket API with a house
 
 ## License
 
-Apache-2.0
+Apache-2.0. Made by [emkay-voice](https://github.com/emkay-voice), maintained by Andreas Lorensen.
