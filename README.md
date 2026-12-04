@@ -1,4 +1,4 @@
-# ovos-home-plugin-homeassistant
+# <img src='icon.png' card_color='#18BCF2' width='50' height='50' style='vertical-align:bottom'/> ovos-home-plugin-homeassistant
 
 [Home Assistant](https://www.home-assistant.io) as one brand of the one home for OpenVoiceOS, [ovos-PHAL-plugin-home](https://github.com/emkay-voice/ovos-PHAL-plugin-home).
 
@@ -62,3 +62,5 @@ Against a small fake Home Assistant in the tests (its WebSocket API with a house
 ## License
 
 Apache-2.0. Made by [emkay-voice](https://github.com/emkay-voice), maintained by Andreas Lorensen.
+
+The Home Assistant logo is a trademark of the Open Home Foundation. It is shown only to say what this plugin works with, taken from [Home Assistant's brands](https://github.com/home-assistant/brands); this plugin is not made or endorsed by them.
