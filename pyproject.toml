@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ovos-home-plugin-homeassistant"
-version = "0.1.0"
+version = "0.1.1"
 description = "Home Assistant as a brand of ovos-PHAL-plugin-home: what Home Assistant exposes to voice assistants, its areas and aliases, in the one home - with the login the device already has. Made for Emkay."
 readme = "README.md"
 license = {text = "Apache-2.0"}
