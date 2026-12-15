@@ -103,8 +103,13 @@ class FakeHA:
         async for raw in ws:
             msg = json.loads(raw.data)
             t, i = msg["type"], msg["id"]
+            # like Home Assistant: the list leaves out aliases, get_entries has them
+            listed = [{k: v for k, v in e.items() if k != "aliases"} for e in ENTITIES]
+            by_id = {e["entity_id"]: e for e in ENTITIES}
+            entries = {eid: by_id.get(eid) for eid in msg.get("entity_ids", [])}
             result = {"get_states": STATES, "config/area_registry/list": AREAS,
-                      "config/entity_registry/list": ENTITIES, "config/device_registry/list": DEVICES,
+                      "config/entity_registry/list": listed, "config/entity_registry/get_entries": entries,
+                      "config/device_registry/list": DEVICES,
                       "homeassistant/expose_entity/list": EXPOSED}.get(t)
             if t == "call_service":
                 self.calls.append(msg)

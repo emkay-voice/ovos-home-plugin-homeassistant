@@ -238,6 +238,14 @@ class HomeAssistantBrand(HomeBrand):
         entities = await self._call({"type": "config/entity_registry/list"})
         devices = await self._call({"type": "config/device_registry/list"})
         exposed = await self._call({"type": "homeassistant/expose_entity/list"})
+        # the list leaves out the aliases: ask for the exposed entities' whole entries
+        wanted = sorted(_exposed(exposed))
+        if wanted:
+            try:
+                full = await self._call({"type": "config/entity_registry/get_entries", "entity_ids": wanted})
+                entities = with_aliases(entities, full)
+            except BrandError as e:
+                LOG.info(f"homeassistant brand: no aliases for entities ({e})")
         self.home = build_home(states, areas, entities, devices, exposed)
         self.entities = {s["entity_id"]: s for s in states}
         self.by_entity = {}
@@ -493,6 +501,19 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
     out += list(grouped.values())
     used = {d.room for d in out} | {s.room for s in scenes}
     return BrandHome([r for r in rooms if r.id in used], out, scenes)
+
+
+def with_aliases(entities: list, full) -> list:
+    """config/entity_registry/list leaves out aliases; get_entries has them
+    (``{entity_id: entry or None}``). A null alias is the entity's own name."""
+    full = full or {}
+    out = []
+    for e in entities or []:
+        x = full.get(e["entity_id"]) or {}
+        if "aliases" in x:
+            e = {**e, "aliases": [a for a in x["aliases"] or [] if a]}
+        out.append(e)
+    return out
 
 
 def device_names(device: dict, known: list[str]) -> list[str]:
