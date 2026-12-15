@@ -3,7 +3,10 @@
 Home Assistant becomes part of the one home (ovos-PHAL-plugin-home) with
 exactly what it already exposes to voice assistants (Settings → Voice
 assistants → Expose), its areas as rooms and its aliases as other names. One
-list, kept in Home Assistant.
+list, kept in Home Assistant. A device's name is one more name for its entities
+("Renault 5" for the car's climate), since Home Assistant has no aliases for
+devices; scenes keep their aliases too. Names, aliases and areas changed in
+Home Assistant are followed as they change – no restart.
 
 **One login.** The brand uses the connection the device already has to Home
 Assistant – nothing new to set up. It looks, in this order, in:
@@ -27,6 +30,10 @@ from typing import Any, Optional
 from ovos_phal_plugin_home import BrandError, BrandHome, Device, HomeBrand, Result, Room, Scene
 from ovos_utils.log import LOG
 
+#: Home Assistant's events for names, aliases and areas changing
+REGISTRY_EVENTS = ("entity_registry_updated", "device_registry_updated", "area_registry_updated")
+#: seconds to let a burst of registry events settle before reading the home again
+REGISTRY_SETTLE = 2.0
 #: device classes of covers that open the house – never controlled by voice here
 UNSAFE_COVERS = {"garage", "gate", "door"}
 #: domains that are never part of the home
@@ -121,6 +128,7 @@ class HomeAssistantBrand(HomeBrand):
         self.entities: dict[str, dict] = {}      # entity_id -> what we know
         self.home = BrandHome()
         self.by_entity: dict[str, str] = {}      # entity_id -> device id
+        self._refresh: Optional[asyncio.TimerHandle] = None
 
     # ---- the connection -----------------------------------------------------
 
@@ -153,6 +161,12 @@ class HomeAssistantBrand(HomeBrand):
             raise BrandError("refused", "Home Assistant refused the token")
         self._reader = asyncio.get_running_loop().create_task(self._read())
         await self._call({"type": "subscribe_events", "event_type": "state_changed"})
+        # renamed, new aliases, moved to another area: read the home again
+        for event_type in REGISTRY_EVENTS:
+            try:
+                await self._call({"type": "subscribe_events", "event_type": event_type})
+            except BrandError as e:
+                LOG.info(f"homeassistant brand: can't follow {event_type}: {e}")
 
     async def stop(self) -> None:
         if self._reader:
@@ -228,10 +242,20 @@ class HomeAssistantBrand(HomeBrand):
                 self.by_entity[eid] = dev.id
         return self.home
 
+    def _registry_changed(self) -> None:
+        """Several registry events come at once (a rename touches the entity and
+        its device): read the home again once, when they have settled."""
+        loop = asyncio.get_running_loop()
+        if self._refresh is not None:
+            self._refresh.cancel()
+        self._refresh = loop.call_later(REGISTRY_SETTLE, self.home_changed)
+
     def _device(self, device_id: str) -> Optional[Device]:
         return next((d for d in self.home.devices if d.id == device_id), None)
 
     def _on_ha_event(self, event: dict) -> None:
+        if event.get("event_type") in REGISTRY_EVENTS:
+            return self._registry_changed()
         if event.get("event_type") != "state_changed":
             return
         data = event.get("data", {})
@@ -428,10 +452,11 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
             continue
         aliases = [x for x in e.get("aliases") or [] if x]
         if domain == "scene":
-            scenes.append(Scene(eid, name_of(eid, s), area_of(eid)))
+            scenes.append(Scene(eid, name_of(eid, s), area_of(eid), aliases))
             continue
         made = entity_capabilities(eid, s)
         if made:
+            aliases += device_names(devs.get(e.get("device_id") or "", {}), [name_of(eid, s), *aliases])
             kind, caps = made
             state = entity_state(eid, s)
             state["_entities"] = [eid]
@@ -459,6 +484,19 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
     out += list(grouped.values())
     used = {d.room for d in out} | {s.room for s in scenes}
     return BrandHome([r for r in rooms if r.id in used], out, scenes)
+
+
+def device_names(device: dict, known: list[str]) -> list[str]:
+    """The device's names (the user's, and the one it came with) as more names
+    for one of its entities – "Renault 5" for the car's climate – unless the
+    entity is called that already."""
+    have = {k.casefold() for k in known if k}
+    out = []
+    for n in (device.get("name_by_user"), device.get("name")):
+        if n and n.casefold() not in have:
+            have.add(n.casefold())
+            out.append(n)
+    return out
 
 
 def service_calls(dev: Device, values: dict, transition_ms: Optional[int],

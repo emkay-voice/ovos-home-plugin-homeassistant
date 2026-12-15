@@ -8,6 +8,11 @@ Made for [Emkay](https://emkay.ai), and works on any OVOS with the home plugin.
 
 Exactly what **your Home Assistant already exposes to voice assistants** (Settings → Voice assistants → Expose), with its **areas as rooms** and its **aliases** as other names. One list, kept in Home Assistant – nothing to choose twice.
 
+- **Names:** the name you gave the entity, or its friendly name. *"Trappen"*, *"lamperne"* find "trappe" and "lampe" by themselves – no need for every form as an alias.
+- **Aliases** on entities, areas and scenes.
+- **The device's name** is one more name for its entities, since Home Assistant has no aliases for devices: the car's climate answers to *"Renault 5"* even if you renamed it *"Bilvarme"*. For *"bilen"*, give the entity that alias.
+- **Changes are followed:** rename something, add an alias or move it to another area in Home Assistant, and the home has it a couple of seconds later – no restart. (What is exposed is read when the brand starts.)
+
 | Home Assistant | The home |
 |---|---|
 | `light` | a light: on/off, brightness, warmth and colour as the light can |
