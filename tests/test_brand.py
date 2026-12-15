@@ -80,7 +80,7 @@ def test_only_what_is_exposed_and_safe():
     assert "lock.hoveddor" not in ids and "cover.garage" not in ids, "never the locks and the garage"
     assert "media_player.tv" not in ids, "not a kind of the contract"
     assert {r.id for r in h.rooms} == {"stue", "bad", "entre"}, "only rooms with something in them"
-    assert [s.id for s in h.scenes] == ["scene.godnat"]
+    assert [s.id for s in h.scenes] == ["scene.godnat", "button.bil_klima", "script.prut"]
 
 
 def test_names_aliases_and_rooms_come_from_home_assistant():
@@ -141,7 +141,10 @@ def test_the_device_name_is_one_more_name_and_scenes_keep_aliases():
     d = {x.id: x for x in h.devices}
     assert d["climate.bil"].name == "Bilvarme" and d["climate.bil"].aliases == ["bilen", "Renault 5"]
     assert d["light.sofa"].aliases == [], "no device, no extra name"
-    assert h.scenes[0].aliases == ["sengetid"]
+    scenes = {x.id: x for x in h.scenes}
+    assert scenes["scene.godnat"].aliases == ["sengetid"]
+    assert scenes["button.bil_klima"].aliases == ["varmen i bilen", "forvarm bilen"]
+    assert scenes["script.prut"].name == "Prut lydeffekt"
 
 
 # ---- live, through the manager -------------------------------------------------
@@ -217,3 +220,14 @@ def test_a_new_alias_in_home_assistant_is_followed(home, monkeypatch):
     monkeypatch.setitem(entity, "aliases", ["lampen over bordet", "trappe"])
     ha.push_event("entity_registry_updated", {"action": "update", "entity_id": "light.stue_loft"})
     assert wait(lambda: ask(bus, "ovos.home.find", {"text": "trappen"})["match"] == "homeassistant:light.stue_loft")
+
+
+def test_buttons_and_scripts_are_set_off(home):
+    bus, brand, ha = home
+    found = ask(bus, "ovos.home.find", {"text": "varmen i bilen"})
+    assert (found["match"], found["type"]) == ("homeassistant:button.bil_klima", "scene")
+    ha.calls.clear()
+    assert ask(bus, "ovos.home.scene.activate", {"id": "homeassistant:button.bil_klima"})["ok"]
+    assert (ha.calls[0]["domain"], ha.calls[0]["service"]) == ("button", "press")
+    assert ask(bus, "ovos.home.scene.activate", {"id": "homeassistant:script.prut"})["ok"]
+    assert (ha.calls[1]["domain"], ha.calls[1]["service"]) == ("script", "turn_on")
