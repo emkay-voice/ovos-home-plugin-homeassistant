@@ -231,3 +231,14 @@ def test_buttons_and_scripts_are_set_off(home):
     assert (ha.calls[0]["domain"], ha.calls[0]["service"]) == ("button", "press")
     assert ask(bus, "ovos.home.scene.activate", {"id": "homeassistant:script.prut"})["ok"]
     assert (ha.calls[1]["domain"], ha.calls[1]["service"]) == ("script", "turn_on")
+
+
+def test_a_robot_vacuum_starts_and_goes_home(home):
+    bus, brand, ha = home
+    dev = ask(bus, "ovos.home.device.get", {"id": "homeassistant:vacuum.nede"})["device"]
+    assert (dev["kind"], dev["state"]["on"], dev["state"]["battery"]) == ("vacuum", False, 100)
+    assert ask(bus, "ovos.home.find", {"text": "støvsugeren"})["match"] == "homeassistant:vacuum.nede"
+    ha.calls.clear()
+    ask(bus, "ovos.home.set", {"target": {"devices": ["homeassistant:vacuum.nede"]}, "set": {"on": True}})
+    ask(bus, "ovos.home.set", {"target": {"devices": ["homeassistant:vacuum.nede"]}, "set": {"on": False}})
+    assert [(c["domain"], c["service"]) for c in ha.calls] == [("vacuum", "start"), ("vacuum", "return_to_base")]
