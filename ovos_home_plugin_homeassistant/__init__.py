@@ -350,6 +350,11 @@ def entity_state(eid: str, s: dict) -> dict:
         if a.get("hs_color"):
             h, s_ = a["hs_color"]
             out["color"] = {"h": round(h), "s": round(s_)}
+    elif domain == "vacuum":
+        # on is cleaning; docked, idle, paused and returning are off
+        out["on"] = st == "cleaning"
+        if _num(a.get("battery_level")) is not None:
+            out["battery"] = int(float(a["battery_level"]))
     elif domain == "cover":
         pos = a.get("current_position")
         out["position"] = int(pos) if pos is not None else (100 if st == "open" else 0)
@@ -411,6 +416,8 @@ def entity_capabilities(eid: str, s: dict) -> Optional[tuple[str, dict]]:
         return ("outlet" if a.get("device_class") == "outlet" else "switch"), {"on_off": {}}
     if domain == "fan":
         return "fan", {"on_off": {}}
+    if domain == "vacuum":
+        return "vacuum", {"on_off": {}}
     if domain == "cover":
         if a.get("device_class") in UNSAFE_COVERS:
             return None
@@ -555,6 +562,9 @@ def service_calls(dev: Device, values: dict, transition_ms: Optional[int],
         return [{"domain": "light", "service": "turn_on", "target": target, "service_data": data}]
     if domain in ("switch", "input_boolean", "fan") and "on" in values:
         return [{"domain": domain, "service": "turn_on" if values["on"] else "turn_off", "target": target}]
+    if domain == "vacuum" and "on" in values:
+        # off is home: back to the dock, not just stopped in the middle of the floor
+        return [{"domain": "vacuum", "service": "start" if values["on"] else "return_to_base", "target": target}]
     if domain == "cover" and "position" in values:
         p = values["position"]
         if p in (0, 100):

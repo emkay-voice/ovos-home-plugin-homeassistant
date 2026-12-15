@@ -10,6 +10,7 @@ Exactly what **your Home Assistant already exposes to voice assistants** (Settin
 
 - **Names:** the name you gave the entity, or its friendly name. *"Trappen"*, *"lamperne"* find "trappe" and "lampe" by themselves – no need for every form as an alias.
 - **Aliases** on entities, areas and scenes.
+- **Robot vacuums**: *"start støvsugeren"* starts it, *"sluk støvsugeren"* sends it back to its dock.
 - **Scripts and buttons** are things to set off, like scenes: *"forvarm bilen"* presses the car's air-conditioner button when it has that alias, *"prut lydeffekt"* runs the script.
 - **The device's name** is one more name for its entities, since Home Assistant has no aliases for devices: the car's climate answers to *"Renault 5"* even if you renamed it *"Bilvarme"*. For *"bilen"*, give the entity that alias.
 - **Changes are followed:** rename something, add an alias or move it to another area in Home Assistant, and the home has it a couple of seconds later – no restart. (What is exposed is read when the brand starts.)
