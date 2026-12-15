@@ -31,6 +31,8 @@ STATES = [
                                                                      "event_types": ["press", "long_press"]}},
     {"entity_id": "scene.godnat", "state": "unknown", "attributes": {"friendly_name": "Godnat"}},
     {"entity_id": "media_player.tv", "state": "off", "attributes": {"friendly_name": "TV"}},
+    {"entity_id": "button.bil_klima", "state": "unknown", "attributes": {"friendly_name": "Renault 5 Start air conditioner"}},
+    {"entity_id": "script.prut", "state": "off", "attributes": {"friendly_name": "Prut lydeffekt"}},
     {"entity_id": "climate.bil", "state": "off",
      "attributes": {"friendly_name": "Renault 5 Klimaanlæg", "temperature": 21, "hvac_modes": ["off", "heat_cool"]}},
 ]
@@ -54,11 +56,13 @@ ENTITIES = [
     {"entity_id": "event.styrbar", "area_id": "stue"},
     {"entity_id": "scene.godnat", "aliases": ["sengetid"]},
     {"entity_id": "climate.bil", "device_id": "d-bil", "name": "Bilvarme", "aliases": ["bilen"]},
+    {"entity_id": "button.bil_klima", "device_id": "d-bil", "aliases": ["varmen i bilen", "forvarm bilen"]},
+    {"entity_id": "script.prut"},
 ]
 EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
     "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
-    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil"]} | {"light.hidden": {"conversation": False}}}
+    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut"]} | {"light.hidden": {"conversation": False}}}
 
 
 class FakeHA:

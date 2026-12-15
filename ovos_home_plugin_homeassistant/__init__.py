@@ -5,7 +5,8 @@ exactly what it already exposes to voice assistants (Settings → Voice
 assistants → Expose), its areas as rooms and its aliases as other names. One
 list, kept in Home Assistant. A device's name is one more name for its entities
 ("Renault 5" for the car's climate), since Home Assistant has no aliases for
-devices; scenes keep their aliases too. Names, aliases and areas changed in
+devices; scenes keep their aliases too. Scripts and buttons are scenes as well – things
+to set off ("start the car's air conditioner"). Names, aliases and areas changed in
 Home Assistant are followed as they change – no restart.
 
 **One login.** The brand uses the connection the device already has to Home
@@ -38,6 +39,9 @@ REGISTRY_SETTLE = 2.0
 UNSAFE_COVERS = {"garage", "gate", "door"}
 #: domains that are never part of the home
 NEVER = {"lock", "alarm_control_panel"}
+#: things you set off rather than turn on and off – they become the home's scenes
+#: ("start the air conditioner in the car", "play the fart sound"): domain -> service
+ACTIVATE = {"scene": "turn_on", "script": "turn_on", "button": "press", "input_button": "press"}
 
 #: binary_sensor device class -> (capability, state field, events (on, off))
 BINARY = {
@@ -304,8 +308,11 @@ class HomeAssistantBrand(HomeBrand):
         return results
 
     async def activate_scene(self, scene_id: str) -> Result:
+        domain = scene_id.split(".", 1)[0]
+        if domain not in ACTIVATE:
+            return Result(scene_id, False, "not_supported")
         try:
-            await self._call({"type": "call_service", "domain": "scene", "service": "turn_on",
+            await self._call({"type": "call_service", "domain": domain, "service": ACTIVATE[domain],
                               "target": {"entity_id": scene_id}})
             return Result(scene_id)
         except Exception:  # noqa: BLE001
@@ -451,7 +458,9 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
         if e.get("disabled_by") or e.get("hidden_by"):
             continue
         aliases = [x for x in e.get("aliases") or [] if x]
-        if domain == "scene":
+        if domain in ACTIVATE:
+            # scenes, scripts and buttons: something to set off, by its name or its
+            # aliases (not its device's name – a car has several buttons)
             scenes.append(Scene(eid, name_of(eid, s), area_of(eid), aliases))
             continue
         made = entity_capabilities(eid, s)
