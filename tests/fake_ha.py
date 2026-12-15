@@ -31,12 +31,15 @@ STATES = [
                                                                      "event_types": ["press", "long_press"]}},
     {"entity_id": "scene.godnat", "state": "unknown", "attributes": {"friendly_name": "Godnat"}},
     {"entity_id": "media_player.tv", "state": "off", "attributes": {"friendly_name": "TV"}},
+    {"entity_id": "climate.bil", "state": "off",
+     "attributes": {"friendly_name": "Renault 5 Klimaanlæg", "temperature": 21, "hvac_modes": ["off", "heat_cool"]}},
 ]
 AREAS = [{"area_id": "stue", "name": "Stue", "aliases": ["dagligstuen"]},
          {"area_id": "bad", "name": "Badeværelse", "aliases": []},
          {"area_id": "entre", "name": "Entré", "aliases": []},
          {"area_id": "kontor", "name": "Kontor", "aliases": []}]
-DEVICES = [{"id": "d-luft", "name": "Luftmåler", "name_by_user": "Klimamåler", "area_id": "stue"}]
+DEVICES = [{"id": "d-luft", "name": "Luftmåler", "name_by_user": "Klimamåler", "area_id": "stue"},
+           {"id": "d-bil", "name": "Renault 5", "name_by_user": None, "area_id": None}]
 ENTITIES = [
     {"entity_id": "light.stue_loft", "area_id": "stue", "aliases": ["lampen over bordet"]},
     {"entity_id": "light.sofa", "area_id": "stue", "name": "Sofalampe"},
@@ -49,12 +52,13 @@ ENTITIES = [
     {"entity_id": "sensor.stue_fugt", "device_id": "d-luft"},
     {"entity_id": "sensor.stue_batt", "device_id": "d-luft"},
     {"entity_id": "event.styrbar", "area_id": "stue"},
-    {"entity_id": "scene.godnat"},
+    {"entity_id": "scene.godnat", "aliases": ["sengetid"]},
+    {"entity_id": "climate.bil", "device_id": "d-bil", "name": "Bilvarme", "aliases": ["bilen"]},
 ]
 EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
     "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
-    "event.styrbar", "scene.godnat", "media_player.tv"]} | {"light.hidden": {"conversation": False}}}
+    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil"]} | {"light.hidden": {"conversation": False}}}
 
 
 class FakeHA:
@@ -102,6 +106,12 @@ class FakeHA:
                 self.calls.append(msg)
             await ws.send_json({"id": i, "type": "result", "success": True, "result": result})
         return ws
+
+    def push_event(self, event_type, data=None):
+        async def send():
+            for ws in [w for w in self.sockets if not w.closed]:
+                await ws.send_json({"id": 1, "type": "event", "event": {"event_type": event_type, "data": data or {}}})
+        asyncio.run_coroutine_threadsafe(send(), self.loop).result(5)
 
     def push(self, entity_id, new_state, old_state):
         async def send():

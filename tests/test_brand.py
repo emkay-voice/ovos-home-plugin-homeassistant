@@ -136,6 +136,14 @@ def test_no_login_is_not_paired(tmp_path, monkeypatch):
     assert not b.paired
 
 
+def test_the_device_name_is_one_more_name_and_scenes_keep_aliases():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    d = {x.id: x for x in h.devices}
+    assert d["climate.bil"].name == "Bilvarme" and d["climate.bil"].aliases == ["bilen", "Renault 5"]
+    assert d["light.sofa"].aliases == [], "no device, no extra name"
+    assert h.scenes[0].aliases == ["sengetid"]
+
+
 # ---- live, through the manager -------------------------------------------------
 
 def test_the_home_from_home_assistant(home):
@@ -190,3 +198,22 @@ def test_a_wrong_token(ha, tmp_path):
     p = HomePlugin(bus=bus, config={"data_dir": str(tmp_path)}, brands={"homeassistant": brand})
     assert wait(lambda: p.status.get("homeassistant") == "error")
     p.shutdown()
+
+
+
+def test_the_car_by_its_names(home):
+    bus, brand, ha = home
+    for said in ("bilen", "renault 5", "bilvarme"):
+        assert ask(bus, "ovos.home.find", {"text": said})["match"] == "homeassistant:climate.bil", said
+    assert ask(bus, "ovos.home.find", {"text": "sengetid"})["match"] == "homeassistant:scene.godnat"
+
+
+def test_a_new_alias_in_home_assistant_is_followed(home, monkeypatch):
+    import ovos_home_plugin_homeassistant as brand_module
+    monkeypatch.setattr(brand_module, "REGISTRY_SETTLE", 0.05)
+    bus, brand, ha = home
+    assert ask(bus, "ovos.home.find", {"text": "trappen"})["match"] is None
+    entity = next(e for e in fake_ha.ENTITIES if e["entity_id"] == "light.stue_loft")
+    monkeypatch.setitem(entity, "aliases", ["lampen over bordet", "trappe"])
+    ha.push_event("entity_registry_updated", {"action": "update", "entity_id": "light.stue_loft"})
+    assert wait(lambda: ask(bus, "ovos.home.find", {"text": "trappen"})["match"] == "homeassistant:light.stue_loft")
