@@ -29,6 +29,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ovos_phal_plugin_home import BrandError, BrandHome, Device, HomeBrand, Result, Room, Scene
+try:
+    from ovos_phal_plugin_home import Person
+except ImportError:          # a home older than 0.2.9 knows no people
+    Person = None
 from ovos_utils.log import LOG
 
 #: Home Assistant's events for names, aliases and areas changing
@@ -53,12 +57,15 @@ BINARY = {
     "presence": ("motion", "motion", ("motion.detected", "motion.cleared")),
     "moisture": ("leak", "leak", ("leak.detected", "leak.cleared")),
     "smoke": ("smoke", "smoke", ("smoke.detected", "smoke.cleared")),
+    # a car's (or anything's) charging: read, no events
+    "battery_charging": ("charging", "charging", None),
+    "plug": ("plugged", "plugged", None),
 }
 #: sensor device class -> capability (= state field)
 SENSORS = {
     "temperature": "temperature", "humidity": "humidity", "pm25": "pm25",
     "carbon_dioxide": "co2", "illuminance": "illuminance", "battery": "battery",
-    "power": "power", "energy": "energy",
+    "power": "power", "energy": "energy", "distance": "range",
 }
 #: Home Assistant's hvac modes -> the contract's heating
 HVAC = {"heat": "heat", "off": "off", "auto": "auto", "heat_cool": "auto"}
@@ -77,6 +84,12 @@ def _num(v) -> Optional[float]:
     return f
 
 
+def _odometer(s: dict) -> bool:
+    """A distance that only grows (a car's mileage) is not how far it gets."""
+    a = s.get("attributes", {})
+    return a.get("device_class") == "distance" and a.get("state_class") == "total_increasing"
+
+
 def sensor_value(field: str, state: str, attrs: dict) -> Optional[float]:
     """A sensor's state in the contract's units."""
     v = _num(state)
@@ -87,6 +100,10 @@ def sensor_value(field: str, state: str, attrs: dict) -> Optional[float]:
         v = (v - 32) * 5 / 9
     elif field == "power" and unit == "kW":
         v *= 1000
+    elif field == "range" and unit == "mi":
+        v *= 1.609344
+    elif field == "range" and unit == "m":
+        v /= 1000
     elif field == "energy" and unit == "Wh":
         v /= 1000
     elif field == "energy" and unit == "MWh":
@@ -132,6 +149,7 @@ class HomeAssistantBrand(HomeBrand):
         self.entities: dict[str, dict] = {}      # entity_id -> what we know
         self.home = BrandHome()
         self.by_entity: dict[str, str] = {}      # entity_id -> device id
+        self.people_entities: set[str] = set()   # the exposed persons
         self._refresh: Optional[asyncio.TimerHandle] = None
 
     # ---- the connection -----------------------------------------------------
@@ -247,6 +265,7 @@ class HomeAssistantBrand(HomeBrand):
             except BrandError as e:
                 LOG.info(f"homeassistant brand: no aliases for entities ({e})")
         self.home = build_home(states, areas, entities, devices, exposed)
+        self.people_entities = {p.id for p in getattr(self.home, "people", [])}
         self.entities = {s["entity_id"]: s for s in states}
         self.by_entity = {}
         for dev in self.home.devices:
@@ -272,6 +291,9 @@ class HomeAssistantBrand(HomeBrand):
             return
         data = event.get("data", {})
         eid, new, old = data.get("entity_id"), data.get("new_state"), data.get("old_state")
+        if eid in self.people_entities and new and (old or {}).get("state") != new.get("state"):
+            # someone came home or left: the home reads its people again
+            return self._registry_changed()
         did = self.by_entity.get(eid or "")
         if not did or not new:
             return
@@ -371,7 +393,7 @@ def entity_state(eid: str, s: dict) -> dict:
             out[info[1]] = st == "on"
     elif domain == "sensor":
         field = SENSORS.get(a.get("device_class", ""))
-        if field:
+        if field and not _odometer(s):
             v = sensor_value(field, st, a)
             if v is not None:
                 out[field] = v
@@ -383,7 +405,7 @@ def entity_events(eid: str, new: dict, old: Optional[dict]) -> list[tuple[str, d
     st, before = new.get("state"), (old or {}).get("state")
     if domain == "binary_sensor" and st != before and st in ("on", "off") and before in ("on", "off"):
         info = BINARY.get(new.get("attributes", {}).get("device_class", ""))
-        if info:
+        if info and info[2]:
             return [(info[2][0] if st == "on" else info[2][1], {})]
     if domain == "event" and st != before and st not in ("unavailable", "unknown"):
         a = new.get("attributes", {})
@@ -440,7 +462,7 @@ def sensor_capability(eid: str, s: dict) -> Optional[str]:
     dc = s.get("attributes", {}).get("device_class", "")
     if domain == "binary_sensor" and dc in BINARY:
         return BINARY[dc][0]
-    if domain == "sensor" and dc in SENSORS:
+    if domain == "sensor" and dc in SENSORS and not _odometer(s):
         return SENSORS[dc]
     return None
 
@@ -463,6 +485,7 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
 
     out: list[Device] = []
     scenes: list[Scene] = []
+    people: list = []
     grouped: dict[str, Device] = {}
     for s in states or []:
         eid = s["entity_id"]
@@ -473,6 +496,10 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
         if e.get("disabled_by") or e.get("hidden_by"):
             continue
         aliases = [x for x in e.get("aliases") or [] if x]
+        if domain == "person":
+            if Person is not None:
+                people.append(person_of(eid, s, name_of(eid, s), aliases))
+            continue
         if domain in ACTIVATE:
             # scenes, scripts and buttons: something to set off, by its name or its
             # aliases (not its device's name – a car has several buttons)
@@ -507,7 +534,23 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
             g.available = False
     out += list(grouped.values())
     used = {d.room for d in out} | {s.room for s in scenes}
-    return BrandHome([r for r in rooms if r.id in used], out, scenes)
+    home = BrandHome([r for r in rooms if r.id in used], out, scenes)
+    if Person is not None:
+        home.people = people
+    return home
+
+
+def person_of(eid: str, s: dict, name: str, aliases: list):
+    """A person Home Assistant exposes: home or away - never the zone or where."""
+    state = s.get("state")
+    home = None if state in (None, "unknown", "unavailable") else state == "home"
+    since = None
+    try:
+        from datetime import datetime
+        since = datetime.fromisoformat(str(s.get("last_changed")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        pass
+    return Person(eid, name, home, since, aliases)
 
 
 def with_aliases(entities: list, full) -> list:

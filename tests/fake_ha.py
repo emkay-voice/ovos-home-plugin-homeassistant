@@ -8,6 +8,16 @@ from aiohttp import web
 TOKEN = "secret-token"
 
 STATES = [
+    {"entity_id": "sensor.bil_batteri", "state": "78", "attributes": {"device_class": "battery", "unit_of_measurement": "%"}},
+    {"entity_id": "sensor.bil_raekkevidde", "state": "214", "attributes": {"device_class": "distance", "unit_of_measurement": "km", "state_class": "measurement"}},
+    {"entity_id": "sensor.bil_km", "state": "12034", "attributes": {"device_class": "distance", "unit_of_measurement": "km", "state_class": "total_increasing"}},
+    {"entity_id": "binary_sensor.bil_lader", "state": "on", "attributes": {"device_class": "battery_charging"}},
+    {"entity_id": "binary_sensor.bil_stik", "state": "on", "attributes": {"device_class": "plug"}},
+    {"entity_id": "person.mor", "state": "home", "last_changed": "2026-12-21T08:00:00+00:00",
+     "attributes": {"friendly_name": "Mor", "latitude": 55.9, "longitude": 12.5}},
+    {"entity_id": "person.far", "state": "Arbejde", "last_changed": "2026-12-21T07:30:00+00:00",
+     "attributes": {"friendly_name": "Far"}},
+    {"entity_id": "person.gaest", "state": "home", "attributes": {"friendly_name": "Gæst"}},
     {"entity_id": "light.stue_loft", "state": "on",
      "attributes": {"friendly_name": "Loftlampe", "brightness": 128, "color_temp_kelvin": 2700,
                     "supported_color_modes": ["color_temp"], "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 4000}},
@@ -58,13 +68,18 @@ ENTITIES = [
     {"entity_id": "scene.godnat", "aliases": ["sengetid"]},
     {"entity_id": "climate.bil", "device_id": "d-bil", "name": "Bilvarme", "aliases": ["bilen"]},
     {"entity_id": "button.bil_klima", "device_id": "d-bil", "aliases": ["varmen i bilen", "forvarm bilen"]},
+    {"entity_id": "sensor.bil_batteri", "device_id": "d-bil"},
+    {"entity_id": "sensor.bil_raekkevidde", "device_id": "d-bil"},
+    {"entity_id": "sensor.bil_km", "device_id": "d-bil"},
+    {"entity_id": "binary_sensor.bil_lader", "device_id": "d-bil"},
+    {"entity_id": "binary_sensor.bil_stik", "device_id": "d-bil"},
     {"entity_id": "script.prut"},
     {"entity_id": "vacuum.nede", "area_id": "stue", "aliases": ["støvsugeren"]},
 ]
 EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
     "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
-    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede"]} | {"light.hidden": {"conversation": False}}}
+    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede", "person.mor", "person.far", "sensor.bil_batteri", "sensor.bil_raekkevidde", "sensor.bil_km", "binary_sensor.bil_lader", "binary_sensor.bil_stik"]} | {"light.hidden": {"conversation": False}}}
 
 
 class FakeHA:

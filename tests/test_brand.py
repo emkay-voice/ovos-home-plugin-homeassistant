@@ -206,8 +206,11 @@ def test_a_wrong_token(ha, tmp_path):
 
 def test_the_car_by_its_names(home):
     bus, brand, ha = home
-    for said in ("bilen", "renault 5", "bilvarme"):
+    for said in ("bilen", "bilvarme"):
         assert ask(bus, "ovos.home.find", {"text": said})["match"] == "homeassistant:climate.bil", said
+    # the car's readings are "Renault 5" too: its heat is the one with heat
+    found = ask(bus, "ovos.home.find", {"text": "renault 5", "kind": "climate"})
+    assert found["match"] == "homeassistant:climate.bil"
     assert ask(bus, "ovos.home.find", {"text": "sengetid"})["match"] == "homeassistant:scene.godnat"
 
 
@@ -242,3 +245,38 @@ def test_a_robot_vacuum_starts_and_goes_home(home):
     ask(bus, "ovos.home.set", {"target": {"devices": ["homeassistant:vacuum.nede"]}, "set": {"on": True}})
     ask(bus, "ovos.home.set", {"target": {"devices": ["homeassistant:vacuum.nede"]}, "set": {"on": False}})
     assert [(c["domain"], c["service"]) for c in ha.calls] == [("vacuum", "start"), ("vacuum", "return_to_base")]
+
+
+def test_people_are_home_or_away_never_where():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    people = {p.id: p for p in h.people}
+    assert set(people) == {"person.mor", "person.far"}           # only the exposed ones
+    assert people["person.mor"].name == "Mor" and people["person.mor"].home is True
+    assert people["person.mor"].since == 1797840000.0
+    assert people["person.far"].home is False                      # a zone is just away
+    assert not any(p.id.startswith("person.") for p in h.devices)
+    assert "Arbejde" not in repr(people["person.far"]) and "55.9" not in repr(people["person.mor"])
+
+
+def test_someone_coming_home_is_heard(home):
+    bus, brand, ha = home
+    assert {p["name"]: p["home"] for p in ask(bus, "ovos.home.get")["people"]} == {"Mor": True, "Far": False}
+    far = next(s for s in fake_ha.STATES if s["entity_id"] == "person.far")
+    old = dict(far)
+    far.update(state="home", last_changed="2026-12-21T16:40:00+00:00")
+    try:
+        ha.push("person.far", dict(far), old)
+        assert wait(lambda: (bus.last("ovos.home.event") or type("m", (), {"data": {}})).data.get("type")
+                    == "person.arrived", 10)
+        assert bus.last("ovos.home.event").data["data"]["name"] == "Far"
+    finally:
+        far.clear()
+        far.update(old)
+
+
+def test_a_car_s_charge():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    car = next(d for d in h.devices if d.id == "device:d-bil")
+    assert car.name == "Renault 5" and car.kind == "sensor"
+    assert set(car.capabilities) == {"battery", "range", "charging", "plugged"}   # not the mileage
+    assert (car.state["battery"], car.state["range"], car.state["charging"], car.state["plugged"]) == (78, 214, True, True)
