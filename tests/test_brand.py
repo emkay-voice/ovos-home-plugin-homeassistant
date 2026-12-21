@@ -280,3 +280,21 @@ def test_a_car_s_charge():
     assert car.name == "Renault 5" and car.kind == "sensor"
     assert set(car.capabilities) == {"battery", "range", "charging", "plugged"}   # not the mileage
     assert (car.state["battery"], car.state["range"], car.state["charging"], car.state["plugged"]) == (78, 214, True, True)
+
+
+def test_a_plant_its_soil_and_whether_it_is_thirsty():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    plant = next(d for d in h.devices if d.id == "plant.monstera")
+    assert plant.kind == "plant" and set(plant.capabilities) == {"thirsty", "soil_moisture"}
+    assert plant.state["thirsty"] is True and plant.state["soil_moisture"] == 8.0
+    assert plant.room == "stue"
+
+
+def test_the_weather_and_the_price():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    weather = next(d for d in h.devices if d.id == "weather.home")
+    assert weather.kind == "weather"
+    assert (weather.state["condition"], weather.state["temperature"], weather.state["humidity"]) == ("rain", 4.1, 96)
+    price = next(d for d in h.devices if d.id == "sensor.el_pris")
+    assert price.kind == "sensor" and price.capabilities == {"price": {"currency": "kr"}}
+    assert price.state["price"] == 2.98
