@@ -65,8 +65,13 @@ BINARY = {
 SENSORS = {
     "temperature": "temperature", "humidity": "humidity", "pm25": "pm25",
     "carbon_dioxide": "co2", "illuminance": "illuminance", "battery": "battery",
-    "power": "power", "energy": "energy", "distance": "range",
+    "power": "power", "energy": "energy", "distance": "range", "moisture": "soil_moisture",
 }
+#: Home Assistant's weather conditions -> the contract's condition
+WEATHER = {"sunny": "clear", "clear-night": "clear", "partlycloudy": "partly_cloudy", "cloudy": "cloudy",
+           "exceptional": "cloudy", "fog": "fog", "rainy": "rain", "pouring": "rain", "hail": "rain",
+           "snowy": "snow", "snowy-rainy": "snow", "lightning": "storm", "lightning-rainy": "storm",
+           "windy": "wind", "windy-variant": "wind"}
 #: Home Assistant's hvac modes -> the contract's heating
 HVAC = {"heat": "heat", "off": "off", "auto": "auto", "heat_cool": "auto"}
 #: event types of a button -> the contract's action
@@ -387,6 +392,21 @@ def entity_state(eid: str, s: dict) -> dict:
             out["target_temperature"] = round(float(a["temperature"]), 1)
         if st in HVAC:
             out["heating"] = HVAC[st]
+    elif domain == "plant":
+        if st in ("ok", "problem"):
+            out["thirsty"] = str(a.get("moisture_status", "")).lower() == "low"
+    elif domain == "weather":
+        if st in WEATHER:
+            out["condition"] = WEATHER[st]
+        if _num(a.get("temperature")) is not None:
+            t = float(a["temperature"])
+            if str(a.get("temperature_unit", "")).endswith("F"):
+                t = (t - 32) * 5 / 9
+            out["temperature"] = round(t, 1)
+        if _num(a.get("humidity")) is not None:
+            out["humidity"] = round(float(a["humidity"]))
+    elif domain == "sensor" and price_currency(s) and _num(st) is not None:
+        out["price"] = round(float(st), 2)
     elif domain == "binary_sensor":
         info = BINARY.get(a.get("device_class", ""))
         if info and st in ("on", "off"):
@@ -454,6 +474,24 @@ def entity_capabilities(eid: str, s: dict) -> Optional[tuple[str, dict]]:
         return "climate", caps
     if domain == "event" and a.get("device_class") in ("button", "doorbell", None):
         return "button", {"button": {}}
+    if domain == "plant":
+        # the plant integration's plant: thirsty by its own judgement; the soil comes from its device
+        return "plant", {"thirsty": {}}
+    if domain == "weather":
+        caps = {"condition": {}}
+        if _num(a.get("temperature")) is not None:
+            caps["temperature"] = {}
+        if _num(a.get("humidity")) is not None:
+            caps["humidity"] = {}
+        return "weather", caps
+    return None
+
+
+def price_currency(s: dict) -> Optional[str]:
+    """The currency of a price per kWh ("kr/kWh", "DKK/kWh", "€/kWh"), or None."""
+    unit = str(s.get("attributes", {}).get("unit_of_measurement") or "").replace(" ", "")
+    if unit.lower().endswith("/kwh") and len(unit) > 4:
+        return unit[:-4]
     return None
 
 
@@ -464,6 +502,8 @@ def sensor_capability(eid: str, s: dict) -> Optional[str]:
         return BINARY[dc][0]
     if domain == "sensor" and dc in SENSORS and not _odometer(s):
         return SENSORS[dc]
+    if domain == "sensor" and price_currency(s):
+        return "price"
     return None
 
 
@@ -486,6 +526,11 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
     out: list[Device] = []
     scenes: list[Scene] = []
     people: list = []
+    by_device: dict[str, list] = {}
+    for s in states or []:
+        did = reg.get(s["entity_id"], {}).get("device_id")
+        if did and s["entity_id"].startswith("sensor."):
+            by_device.setdefault(did, []).append(s)
     grouped: dict[str, Device] = {}
     for s in states or []:
         eid = s["entity_id"]
@@ -506,6 +551,20 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
             scenes.append(Scene(eid, name_of(eid, s), area_of(eid), aliases))
             continue
         made = entity_capabilities(eid, s)
+        if made and made[0] == "plant":
+            # its soil: the moisture sensor of the plant's own device
+            kind, caps = made
+            state = entity_state(eid, s)
+            state["_entities"] = [eid]
+            for other in by_device.get(e.get("device_id") or "", []):
+                if other["attributes"].get("device_class") == "moisture" and _num(other.get("state")) is not None:
+                    caps["soil_moisture"] = {}
+                    state.update(entity_state(other["entity_id"], other))
+                    state["_entities"].append(other["entity_id"])
+                    break
+            out.append(Device(eid, name_of(eid, s), kind, caps, state, area_of(eid),
+                              s.get("state") != "unavailable", aliases))
+            continue
         if made:
             aliases += device_names(devs.get(e.get("device_id") or "", {}), [name_of(eid, s), *aliases])
             kind, caps = made
@@ -526,7 +585,7 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
             grouped[key] = Device(key, name or name_of(eid, s), "sensor", {}, {"_entities": []},
                                   area_of(eid), True, [])
         g = grouped[key]
-        g.capabilities[cap] = {}
+        g.capabilities[cap] = {"currency": price_currency(s)} if cap == "price" else {}
         g.state.update(entity_state(eid, s))
         g.state["_entities"].append(eid)
         g.aliases += aliases

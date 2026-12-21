@@ -8,6 +8,13 @@ from aiohttp import web
 TOKEN = "secret-token"
 
 STATES = [
+    {"entity_id": "plant.monstera", "state": "problem", "attributes": {"friendly_name": "Monstera", "moisture_status": "Low",
+                                                                       "device_class": "plant"}},
+    {"entity_id": "sensor.monstera_soil", "state": "8.0", "attributes": {"device_class": "moisture", "unit_of_measurement": "%"}},
+    {"entity_id": "weather.home", "state": "rainy", "attributes": {"friendly_name": "Udenfor", "temperature": 4.1,
+                                                                   "temperature_unit": "°C", "humidity": 96}},
+    {"entity_id": "sensor.el_pris", "state": "2.979193", "attributes": {"friendly_name": "Strømpris", "unit_of_measurement": "kr/kWh",
+                                                                        "state_class": "total"}},
     {"entity_id": "sensor.bil_batteri", "state": "78", "attributes": {"device_class": "battery", "unit_of_measurement": "%"}},
     {"entity_id": "sensor.bil_raekkevidde", "state": "214", "attributes": {"device_class": "distance", "unit_of_measurement": "km", "state_class": "measurement"}},
     {"entity_id": "sensor.bil_km", "state": "12034", "attributes": {"device_class": "distance", "unit_of_measurement": "km", "state_class": "total_increasing"}},
@@ -68,6 +75,8 @@ ENTITIES = [
     {"entity_id": "scene.godnat", "aliases": ["sengetid"]},
     {"entity_id": "climate.bil", "device_id": "d-bil", "name": "Bilvarme", "aliases": ["bilen"]},
     {"entity_id": "button.bil_klima", "device_id": "d-bil", "aliases": ["varmen i bilen", "forvarm bilen"]},
+    {"entity_id": "plant.monstera", "device_id": "d-plant", "area_id": "stue"},
+    {"entity_id": "sensor.monstera_soil", "device_id": "d-plant"},
     {"entity_id": "sensor.bil_batteri", "device_id": "d-bil"},
     {"entity_id": "sensor.bil_raekkevidde", "device_id": "d-bil"},
     {"entity_id": "sensor.bil_km", "device_id": "d-bil"},
@@ -79,7 +88,7 @@ ENTITIES = [
 EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
     "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
-    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede", "person.mor", "person.far", "sensor.bil_batteri", "sensor.bil_raekkevidde", "sensor.bil_km", "binary_sensor.bil_lader", "binary_sensor.bil_stik"]} | {"light.hidden": {"conversation": False}}}
+    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede", "person.mor", "person.far", "plant.monstera", "weather.home", "sensor.el_pris", "sensor.bil_batteri", "sensor.bil_raekkevidde", "sensor.bil_km", "binary_sensor.bil_lader", "binary_sensor.bil_stik"]} | {"light.hidden": {"conversation": False}}}
 
 
 class FakeHA:
