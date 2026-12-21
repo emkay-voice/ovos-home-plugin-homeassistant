@@ -206,8 +206,11 @@ def test_a_wrong_token(ha, tmp_path):
 
 def test_the_car_by_its_names(home):
     bus, brand, ha = home
-    for said in ("bilen", "renault 5", "bilvarme"):
+    for said in ("bilen", "bilvarme"):
         assert ask(bus, "ovos.home.find", {"text": said})["match"] == "homeassistant:climate.bil", said
+    # the car's readings are "Renault 5" too: its heat is the one with heat
+    found = ask(bus, "ovos.home.find", {"text": "renault 5", "kind": "climate"})
+    assert found["match"] == "homeassistant:climate.bil"
     assert ask(bus, "ovos.home.find", {"text": "sengetid"})["match"] == "homeassistant:scene.godnat"
 
 
@@ -269,3 +272,11 @@ def test_someone_coming_home_is_heard(home):
     finally:
         far.clear()
         far.update(old)
+
+
+def test_a_car_s_charge():
+    h = build_home(fake_ha.STATES, fake_ha.AREAS, fake_ha.ENTITIES, fake_ha.DEVICES, fake_ha.EXPOSED)
+    car = next(d for d in h.devices if d.id == "device:d-bil")
+    assert car.name == "Renault 5" and car.kind == "sensor"
+    assert set(car.capabilities) == {"battery", "range", "charging", "plugged"}   # not the mileage
+    assert (car.state["battery"], car.state["range"], car.state["charging"], car.state["plugged"]) == (78, 214, True, True)
