@@ -8,6 +8,11 @@ from aiohttp import web
 TOKEN = "secret-token"
 
 STATES = [
+    {"entity_id": "person.mor", "state": "home", "last_changed": "2026-12-21T08:00:00+00:00",
+     "attributes": {"friendly_name": "Mor", "latitude": 55.9, "longitude": 12.5}},
+    {"entity_id": "person.far", "state": "Arbejde", "last_changed": "2026-12-21T07:30:00+00:00",
+     "attributes": {"friendly_name": "Far"}},
+    {"entity_id": "person.gaest", "state": "home", "attributes": {"friendly_name": "Gæst"}},
     {"entity_id": "light.stue_loft", "state": "on",
      "attributes": {"friendly_name": "Loftlampe", "brightness": 128, "color_temp_kelvin": 2700,
                     "supported_color_modes": ["color_temp"], "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 4000}},
@@ -64,7 +69,7 @@ ENTITIES = [
 EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "light.stue_loft", "light.sofa", "switch.kaffe", "climate.stue", "cover.stue", "cover.garage", "lock.hoveddor",
     "binary_sensor.hoveddor", "binary_sensor.bad_vand", "sensor.stue_temp", "sensor.stue_fugt", "sensor.stue_batt",
-    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede"]} | {"light.hidden": {"conversation": False}}}
+    "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede", "person.mor", "person.far"]} | {"light.hidden": {"conversation": False}}}
 
 
 class FakeHA:

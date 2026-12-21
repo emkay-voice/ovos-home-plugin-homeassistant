@@ -29,6 +29,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ovos_phal_plugin_home import BrandError, BrandHome, Device, HomeBrand, Result, Room, Scene
+try:
+    from ovos_phal_plugin_home import Person
+except ImportError:          # a home older than 0.2.9 knows no people
+    Person = None
 from ovos_utils.log import LOG
 
 #: Home Assistant's events for names, aliases and areas changing
@@ -132,6 +136,7 @@ class HomeAssistantBrand(HomeBrand):
         self.entities: dict[str, dict] = {}      # entity_id -> what we know
         self.home = BrandHome()
         self.by_entity: dict[str, str] = {}      # entity_id -> device id
+        self.people_entities: set[str] = set()   # the exposed persons
         self._refresh: Optional[asyncio.TimerHandle] = None
 
     # ---- the connection -----------------------------------------------------
@@ -247,6 +252,7 @@ class HomeAssistantBrand(HomeBrand):
             except BrandError as e:
                 LOG.info(f"homeassistant brand: no aliases for entities ({e})")
         self.home = build_home(states, areas, entities, devices, exposed)
+        self.people_entities = {p.id for p in getattr(self.home, "people", [])}
         self.entities = {s["entity_id"]: s for s in states}
         self.by_entity = {}
         for dev in self.home.devices:
@@ -272,6 +278,9 @@ class HomeAssistantBrand(HomeBrand):
             return
         data = event.get("data", {})
         eid, new, old = data.get("entity_id"), data.get("new_state"), data.get("old_state")
+        if eid in self.people_entities and new and (old or {}).get("state") != new.get("state"):
+            # someone came home or left: the home reads its people again
+            return self._registry_changed()
         did = self.by_entity.get(eid or "")
         if not did or not new:
             return
@@ -463,6 +472,7 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
 
     out: list[Device] = []
     scenes: list[Scene] = []
+    people: list = []
     grouped: dict[str, Device] = {}
     for s in states or []:
         eid = s["entity_id"]
@@ -473,6 +483,10 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
         if e.get("disabled_by") or e.get("hidden_by"):
             continue
         aliases = [x for x in e.get("aliases") or [] if x]
+        if domain == "person":
+            if Person is not None:
+                people.append(person_of(eid, s, name_of(eid, s), aliases))
+            continue
         if domain in ACTIVATE:
             # scenes, scripts and buttons: something to set off, by its name or its
             # aliases (not its device's name – a car has several buttons)
@@ -507,7 +521,23 @@ def build_home(states, areas, entities, devices, exposed) -> BrandHome:
             g.available = False
     out += list(grouped.values())
     used = {d.room for d in out} | {s.room for s in scenes}
-    return BrandHome([r for r in rooms if r.id in used], out, scenes)
+    home = BrandHome([r for r in rooms if r.id in used], out, scenes)
+    if Person is not None:
+        home.people = people
+    return home
+
+
+def person_of(eid: str, s: dict, name: str, aliases: list):
+    """A person Home Assistant exposes: home or away - never the zone or where."""
+    state = s.get("state")
+    home = None if state in (None, "unknown", "unavailable") else state == "home"
+    since = None
+    try:
+        from datetime import datetime
+        since = datetime.fromisoformat(str(s.get("last_changed")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        pass
+    return Person(eid, name, home, since, aliases)
 
 
 def with_aliases(entities: list, full) -> list:
