@@ -39,23 +39,39 @@ Nothing new to set up. The brand uses the connection the device already has:
 1. in **Emkay** and **Emkay Home**: the Home Assistant connection made under "Where should Emkay think?";
 2. on any OVOS: [ovos-phal-plugin-ha-link](https://github.com/emkay-voice/ovos-phal-plugin-ha-link)'s address and token in `mycroft.conf`.
 
-Only if you want another Home Assistant than the link's, give the brand its own:
+Only if you want another Home Assistant than the link's, give the brand its own, below.
+
+## Without the control panel
+
+The settings are in `~/.config/mycroft/mycroft.conf`, under `PHAL` → `ovos-PHAL-plugin-home` → `brands` → `homeassistant`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `url` | not set | Home Assistant's address |
+| `token` | not set | A long-lived access token |
+| `credentials_file` | not set | A JSON file with `url` and `token`, instead of the two (Emkay Home's `ha.json` is one) |
+| `enabled` | `true` | The brand itself. `false` turns it off |
+
+For example, another Home Assistant than the link's:
 
 ```json
-"PHAL": {
-  "ovos-PHAL-plugin-home": {
-    "brands": {
-      "homeassistant": {
-        "url": "http://homeassistant.local:8123",
-        "token": "<a long-lived access token>",
-        "credentials_file": "/data/ha.json"
+{
+  "PHAL": {
+    "ovos-PHAL-plugin-home": {
+      "brands": {
+        "homeassistant": {
+          "url": "http://homeassistant.local:8123",
+          "token": "YOUR-TOKEN"
+        }
       }
     }
   }
 }
 ```
 
-`credentials_file` is a JSON file with `url` and `token` (Emkay Home's `ha.json` is one).
+If `mycroft.conf` already has a `PHAL` part, put this inside it. Restart OpenVoiceOS afterwards.
+
+With none of them set, the brand uses the connection the device already has.
 
 ## How it talks
 
