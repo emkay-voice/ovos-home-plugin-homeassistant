@@ -3,7 +3,7 @@ import asyncio
 import json
 import threading
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 
 TOKEN = "secret-token"
 
@@ -91,8 +91,17 @@ EXPOSED = {"exposed_entities": {eid: {"conversation": True} for eid in [
     "event.styrbar", "scene.godnat", "media_player.tv", "climate.bil", "button.bil_klima", "script.prut", "vacuum.nede", "person.mor", "person.far", "plant.monstera", "weather.home", "sensor.el_pris", "sensor.bil_batteri", "sensor.bil_raekkevidde", "sensor.bil_km", "binary_sensor.bil_lader", "binary_sensor.bil_stik"]} | {"light.hidden": {"conversation": False}}}
 
 
+def big_registry(n=6905):
+    """Entities enough to pass aiohttp's 4 MB a message, as in a big Home Assistant."""
+    return [{"entity_id": f"sensor.big_{i}", "platform": "big", "original_name": f"Big sensor {i}",
+             "options": {"big": {"note": "x" * 600}}} for i in range(n)]
+
+
 class FakeHA:
-    def __init__(self):
+    def __init__(self, extra_entities=(), close_on=None, garble_on=None):
+        self.extra_entities = list(extra_entities)
+        self.close_on = close_on   # a message type: Home Assistant closes the connection when asked for it
+        self.garble_on = garble_on  # a message type: the answer is text that isn't UTF-8, which aiohttp refuses
         self.calls = []
         self.sockets = []
         self.loop = asyncio.new_event_loop()
@@ -130,7 +139,13 @@ class FakeHA:
             msg = json.loads(raw.data)
             t, i = msg["type"], msg["id"]
             # like Home Assistant: the list leaves out aliases, get_entries has them
-            listed = [{k: v for k, v in e.items() if k != "aliases"} for e in ENTITIES]
+            if t == self.close_on:
+                await ws.close(code=1011, message=b"going away")
+                break
+            if t == self.garble_on:
+                await ws._writer.send_frame(b"\xff\xfe", WSMsgType.TEXT)
+                continue
+            listed = [{k: v for k, v in e.items() if k != "aliases"} for e in ENTITIES] + self.extra_entities
             by_id = {e["entity_id"]: e for e in ENTITIES}
             entries = {eid: by_id.get(eid) for eid in msg.get("entity_ids", [])}
             result = {"get_states": STATES, "config/area_registry/list": AREAS,

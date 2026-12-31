@@ -298,3 +298,62 @@ def test_the_weather_and_the_price():
     price = next(d for d in h.devices if d.id == "sensor.el_pris")
     assert price.kind == "sensor" and price.capabilities == {"price": {"currency": "kr"}}
     assert price.state["price"] == 2.98
+
+
+# ---- a big Home Assistant, and a connection that goes ---------------------------
+
+def test_a_registry_over_4_mb_is_still_read(tmp_path):
+    big = FakeHA(extra_entities=fake_ha.big_registry())
+    assert len(json.dumps(big.extra_entities)) > 4 * 1024 * 1024, "aiohttp's default limit is 4 MB a message"
+    bus = FakeBus()
+    brand = HomeAssistantBrand({"url": big.url, "token": TOKEN})
+    p = HomePlugin(bus=bus, config={"data_dir": str(tmp_path)}, brands={"homeassistant": brand})
+    try:
+        assert wait(lambda: p.status.get("homeassistant") == "ok", 10), p.status
+        assert "Loftlampe" in {d["name"] for d in ask(bus, "ovos.home.get")["devices"]}
+    finally:
+        p.shutdown()
+
+
+def test_a_connection_closed_in_a_call_says_why():
+    import asyncio
+    from ovos_phal_plugin_home.brand import BrandError
+    closing = FakeHA(close_on="config/device_registry/list")
+
+    async def run():
+        brand = HomeAssistantBrand({"url": closing.url, "token": TOKEN})
+        await brand.start()
+        start = time.monotonic()
+        try:
+            with pytest.raises(BrandError) as e:
+                await brand.get_home()
+        finally:
+            await brand.stop()
+        return e.value, time.monotonic() - start
+
+    err, took = asyncio.run(run())
+    assert took < 3, "the call fails when the connection goes, not 15 seconds later"
+    assert "Home Assistant closed the connection" in str(err) and "1011" in str(err), str(err)
+
+
+def test_an_error_from_aiohttp_is_logged_and_given(monkeypatch):
+    import asyncio
+    import ovos_home_plugin_homeassistant as plugin
+    from ovos_phal_plugin_home.brand import BrandError
+    logged = []
+    monkeypatch.setattr(plugin.LOG, "error", lambda m, *a: logged.append(m))
+    garbled = FakeHA(garble_on="config/device_registry/list")
+
+    async def run():
+        brand = HomeAssistantBrand({"url": garbled.url, "token": TOKEN})
+        await brand.start()
+        try:
+            with pytest.raises(BrandError) as e:
+                await brand.get_home()
+        finally:
+            await brand.stop()
+        return e.value
+
+    err = asyncio.run(run())
+    assert "the connection failed (1007)" in str(err), str(err)
+    assert any("connection lost: the connection failed (1007)" in m for m in logged), logged
