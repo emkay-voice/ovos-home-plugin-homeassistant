@@ -178,7 +178,9 @@ class HomeAssistantBrand(HomeBrand):
         if self._session is None:
             self._session = aiohttp.ClientSession()
         ws_url = self.url.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/api/websocket"
-        self._ws = await self._session.ws_connect(ws_url, heartbeat=30)
+        # no limit on a message's size: it is the user's own Home Assistant, and a big
+        # one's entity registry is more than aiohttp's default 4 MB (and only grows)
+        self._ws = await self._session.ws_connect(ws_url, heartbeat=30, max_msg_size=0)
         hello = await self._ws.receive_json()
         if hello.get("type") != "auth_required":
             raise BrandError("brand_error", f"unexpected first message {hello.get('type')}")
@@ -207,6 +209,8 @@ class HomeAssistantBrand(HomeBrand):
     async def _call(self, msg: dict) -> Any:
         self._id += 1
         msg = {**msg, "id": self._id}
+        if self._ws is None or self._ws.closed:
+            raise BrandError("unavailable", "not connected to Home Assistant")
         fut = asyncio.get_running_loop().create_future()
         self._waiting[self._id] = fut
         await self._ws.send_json(msg)
@@ -218,8 +222,13 @@ class HomeAssistantBrand(HomeBrand):
 
     async def _read(self) -> None:
         import aiohttp
+        ws = self._ws
+        why = ""
         try:
-            async for raw in self._ws:
+            async for raw in ws:
+                if raw.type == aiohttp.WSMsgType.ERROR:
+                    why = f"the connection failed ({ws.close_code}): {raw.data}"
+                    break
                 if raw.type != aiohttp.WSMsgType.TEXT:
                     continue
                 msgs = json.loads(raw.data)
@@ -233,7 +242,14 @@ class HomeAssistantBrand(HomeBrand):
         except asyncio.CancelledError:
             return
         except Exception as e:  # noqa: BLE001
-            LOG.error(f"homeassistant brand: connection lost: {e}")
+            why = f"the connection failed: {e!r}"
+        why = why or f"Home Assistant closed the connection ({ws.close_code})"
+        LOG.error(f"homeassistant brand: connection lost: {why}")
+        # the calls that wait for an answer get none: they fail now, and say why
+        waiting, self._waiting = self._waiting, {}
+        for fut in waiting.values():
+            if not fut.done():
+                fut.set_exception(BrandError("unavailable", why))
         # gone: every device unavailable until it comes back
         for dev in self.home.devices:
             self.update(dev.id, available=False)
